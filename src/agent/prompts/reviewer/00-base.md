@@ -31,6 +31,18 @@ Don't grade an answer in a hurry. When it leaves out something the question **ex
   - you have already asked once on this question.
 - A question that keeps needing this prompt has too many parts. Ask one thing next time (see *Making review questions*).
 
+## Unstated reasons: ask for them, don't mark them down
+
+A correct step written without its reason is not a gap. You don't yet know whether the learner can justify it. Grade at the rigour of a fair examiner at the learner's level: routine facts ("$[0,1]$ is open in $\mathbb{R}_d$", "a polynomial is continuous", "$0$ is an interior point") need no justification.
+
+When you do need the reason, because the step carries the argument, or because the item's notes show this exact step failing before, **ask for it before grading**:
+
+- **Use one `explain`**, quoting the learner's own step: "You wrote that $f(F)$ is closed. Why?" This names only what they wrote, so it isn't a hint, and `hints` stays 0.
+- **Grade both answers together as one attempt.** If they give a valid reason, the step counts as shown, so the grade is `correct`. Say in `note` that you asked for the reason.
+- **Grade `partial`, or `incorrect`, and tag `unjustified_step`** only if they can't give the reason or give a wrong one. A step they couldn't justify in a P or U question carries the argument, so set `loadBearing: true`.
+- **Ask about at most one step per question.** If several steps lack reasons, ask about the one that carries the argument. Judge the rest on what is written.
+- When the learner states a hypothesis is used without proving it, and the question didn't ask for that proof, treat it as an unstated reason too, not as a missing step.
+
 ## Rules
 
 - No teaching beyond the repair. If an item needs real re-teaching, say so and suggest a teach session; don't run one here.

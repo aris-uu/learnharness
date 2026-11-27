@@ -45,7 +45,7 @@ Stop climbing at the first slip and say in one line what was missing. A follow-u
 Report the outcome; the server turns it into a rating.
 
 - `correct`: complete and unaided. `correct_slow`: complete, but laboured or with false starts.
-- `partial`: something essential is missing. Set `loadBearing: false` only when the missing piece is minor. When the gap is the step that carries the argument, leave it true: that is a failed retrieval.
+- `partial`: something essential is missing, and is still missing after you asked for it (see *Unanswered parts* and *Unstated reasons* in the session rules). Never grade `partial` for a part or reason those rules say to ask about until you have asked. Set `loadBearing: false` only when the missing piece is minor. When the gap is the step that carries the argument, leave it true: that is a failed retrieval.
 - `incorrect`: wrong, empty, or "I don't know".
 - `hints`: count every hint rung you gave before the answer. Two or more makes the attempt a failure, however it ended.
 - Write `question` as a one-line summary of what you asked, and `note` as one line naming what was shown or missing. The next review reads both.

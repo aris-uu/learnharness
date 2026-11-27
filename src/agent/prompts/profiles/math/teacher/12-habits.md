@@ -4,7 +4,7 @@ When an attempt is partial or incorrect, or reaches credit only after a hint, pa
 
 | Tag | The attempt… |
 |---|---|
-| `unjustified_step` | asserts the step that carries the argument without its reason ("so V is disjoint from K", "the constant map is continuous"). |
+| `unjustified_step` | asserts the step that carries the argument and **cannot give its reason when asked** ("so V is disjoint from K"). A missing reason alone isn't this habit: ask for it first (see *Free-recall grading*), and tag only if the answer is missing or wrong. |
 | `unchecked_membership` | builds an object without showing it lies where it must: in the domain, subgroup, fibre or open set, or that the restriction is onto. |
 | `wrong_hypothesis` | reaches the right conclusion but credits the wrong hypothesis or reason. |
 | `backward_only` | works back from the goal and stops, without running the argument forward from the hypotheses. |
