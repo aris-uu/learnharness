@@ -1,7 +1,7 @@
 # Consolidation sessions: re-teaching for young items, review for mature ones only
 
 **Status:** built 2026-11-20 as a mode of the review kind (`settings.consolidate`, not a new `ChatKind`): phases 1–3. Phase 4 built 2026-11-21 as [fsrs7-plan.md](fsrs7-plan.md): FSRS-7 via ts-fsrs, refit after each graded review once there are 100 training items; "stability" and the mature line are now days to 90% recall.
-**Builds on:** [retention-mode-plan.md](retention-mode-plan.md) (the memory model and review kind, built) and [timeboxed-sessions-plan.md](timeboxed-sessions-plan.md) (the sitting, a draft).
+**Builds on:** [retention-mode-plan.md](retention-mode-plan.md) (the memory model and review kind, built) and [timeboxed-sessions-plan.md](timeboxed-sessions-plan.md) (the sitting, built 2026-11-20). Items keyed by concept since [global-concepts-plan.md](global-concepts-plan.md) (2026-11-25), which also built C1–C7.
 
 ## 1. The idea
 

@@ -1,6 +1,6 @@
 # Plan: retest depth (P/U) and contrast items for look-alikes
 
-Status: **implemented 2026-11-26** (uncommitted on `fork`). See *As built* at the end for where the code differs from this proposal. Motivated by [learnharness-analysis-2026-11-26.md](D:/projects/learning/reports/learnharness-analysis-2026-11-26.md) §2.3–2.5 and §4.4. The owner agreed (2026-11-26) that consolidation should push P/U rungs even if the pass rate drops.
+Status: **implemented 2026-11-26**, committed on `fork` as 2707ff9b. See *As built* at the end for where the code differs from this proposal. Motivated by [learnharness-analysis-2026-11-26.md](D:/projects/learning/reports/learnharness-analysis-2026-11-26.md) §2.3–2.5 and §4.4. The owner agreed (2026-11-26) that consolidation should push P/U rungs even if the pass rate drops.
 
 ## The problem in the data
 

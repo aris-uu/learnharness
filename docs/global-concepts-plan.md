@@ -121,7 +121,7 @@ interface Attempt {
 ### Consolidation mode
 | # | Item | How |
 |---|---|---|
-| C1 | Clusters and interference grouping | `consolidationClusters`: seed = most overdue learning/relearning concept. Add its due prerequisites (global edges), its `confusableWith`, and concepts from its course or source chat that failed recently. Fill to `floor(budget/6)`. `due_items` returns clusters and `pick_items` accepts them. The tutor can set `confusableWith` via a small `mark_confusable` tool. |
+| C1 | Clusters and interference grouping | `consolidationClusters`: seed = most overdue learning/relearning concept. Add its due prerequisites (global edges), its `confusableWith`, and concepts from its course or source chat that failed recently. Fill to `floor(budget/6)`. `due_items` returns clusters and `pick_items` accepts them. The tutor can set `confusableWith` via a small `mark_confusable` tool. *As built:* there is no `mark_confusable`; `update_concept` takes `confusableWith`, and `record_evidence`'s `confusedWith` links both concepts and tags the attempt (depth-and-contrast-plan.md). |
 | C2 | Lapse → relearning | `stage = relearning` when the concept was once mature and its latest schedule-moving rating is Again, until it re-matures. Review excludes it, consolidation takes it, and the Memory page shows it. |
 | C3 | Mature prerequisite as a warm-up | A mature prerequisite in a cluster is asked as `role: "followup"`, so its schedule doesn't move (decision 3 of that plan). |
 | C4 | Sidebar door split | **Consolidate (N)** and **Review (M)** entries replace the single badge. |

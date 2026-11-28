@@ -1,6 +1,6 @@
 # Courses: one map, many sittings
 
-**Status:** phases 0–3 built, 2026-11-23 (uncommitted on the fork). See §14 for what was built and where it differs from this plan.
+**Status:** phases 0–3 built, 2026-11-23; committed on `fork` as c9db07e6 (2026-11-25). See §14 for what was built and where it differs from this plan. Item keys and aliases (§3, §9) were replaced by global concepts on 2026-11-25 ([global-concepts-plan.md](global-concepts-plan.md)). In use since: 3 courses as of 2026-11-27, one with 6 sittings.
 **Builds on:** [timeboxed-sessions-plan.md](timeboxed-sessions-plan.md) (one chat is one sitting). This keeps that rule and adds the layer above it.
 **Motivation:** `D:/projects/learning/reports/timeboxed-sessions-2026-11-22.md` and the first time-boxed continuations.
 
@@ -222,10 +222,10 @@ What exists, by phase:
 
 Where it differs from the plan:
 
-- **No `courseId` on evidence records.** Evidence and reviews are never rewritten; `configureItemKeys(() => courseItemKeys(courseStore.list()))` at the composition root resolves `chatId#nodeId` to `courseId#node` through sittings and aliases, everywhere memory items are built.
+- **No `courseId` on evidence records.** Evidence and reviews are never rewritten; `configureItemKeys(() => courseItemKeys(courseStore.list()))` at the composition root resolves `chatId#nodeId` to `courseId#node` through sittings and aliases, everywhere memory items are built. *Superseded 2026-11-25:* math nodes are global concept ids, so there is no alias table and no `configureItemKeys`; grouping sessions merges concepts instead.
 - **Matching is deterministic** (title token similarity ≥ 0.6, a bonus for equal slugs), not graph-proposition based (§13.8). The learner confirms every row.
 - **Reconstructed hand-offs are deterministic** (states and habits from evidence, the last node, the last tutor message, any pending question), not model-written. They are marked "reconstructed" in the seed and the course page.
 - **Sidebar:** rows are not regrouped under courses, since sessions already live in folders; the meta line names the course instead, and a Courses entry sits next to Memory.
 - When the existing course map is part of a grouping, its own nodes keep their ids and a "drop" row on them is ignored (their evidence may matter). Remove nodes through the tutor's `plan_init` instead, which checks evidence.
 
-Not yet verified in the running app; covered by `tests/course.test.ts` and typecheck.
+Not yet verified in the running app when this was written; covered by `tests/course.test.ts` and typecheck. Since used in real sittings (2026-11-27: "transport and wave PDE" has 6 sittings).
