@@ -43,6 +43,7 @@ import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { chartSize, useChartFont, useSessionMermaid } from "@/components/session-overlay";
 import { Hint } from "@/components/ui/hint";
 import { BUILTIN_MERMAID_LANGUAGE, PluginCodeBlock } from "@/components/plugin-renderers";
+import { BookBlockFence } from "@/components/book-block";
 
 /** Local rendering profile for host-mounted, display-only Markdown. Ordinary
  * transcript rendering (including SSR/static Streamdown) stays interactive. */
@@ -239,6 +240,8 @@ export function MarkdownCode(props: ComponentProps<"code"> & ExtraProps) {
 	const source = codeSource(children);
 
 	if (language === BUILTIN_MERMAID_LANGUAGE) return <MermaidInline chart={source} />;
+	// Book blocks (docs/book-courses-plan.md §7): the item's text comes from the installed pack.
+	if (language === "book" && !incomplete) return <BookBlockFence source={source} />;
 
 	const startMatch = /startLine=(\d+)/.exec(meta);
 	const startLine = startMatch ? Number.parseInt(startMatch[1]!, 10) : undefined;

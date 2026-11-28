@@ -1,0 +1,8 @@
+{
+	"conventions": ["$\\N = \\{1, 2, 3, \\dots\\}$", "A ball $B(x, r)$ is open: $d(x, y) < r$."],
+	"symbols": [
+		{ "latex": "B(x, r)", "meaning": "the open ball of radius r about x", "introducedAt": "def:1.2.1", "notThis": ["B_r(x)", "N_r(x)"] },
+		{ "latex": "d", "meaning": "the metric" }
+	],
+	"macros": { "\\N": "\\mathbb{N}", "\\R": "\\mathbb{R}" }
+}

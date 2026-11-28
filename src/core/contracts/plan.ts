@@ -17,6 +17,8 @@ export interface PlanNode {
 	title: string;
 	/** 1-2 sentences: what this node covers. */
 	summary?: string;
+	/** Book courses (docs/book-courses-plan.md): "book" = generated from a book item, "detour" = the tutor's addition. Absent: an ordinary map node. */
+	origin?: "book" | "detour";
 }
 
 export interface PlanEdge {

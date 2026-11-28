@@ -68,7 +68,8 @@ export async function startDraftSession(
 			? { title: t, kind: "practice", ...(picks && picks.length > 0 ? { graphContext: { propositions: picks } } : {}) }
 			: mode === "review"
 			? { title: t, kind: "review", ...(readDraftConsolidate() ? { consolidate: true } : {}), ...(readDraftTimebox() ? { timeboxMin: readDraftTimebox()! } : {}) }
-			: { title: t, ...(readDraftMathMode() ? { profile: "math" as const } : {}), ...(readDraftTimebox() ? { timeboxMin: readDraftTimebox()! } : {}), ...(continuesFrom ? { continuesFrom } : {}) },
+			// A course id (crs_…) instead of a chat id: the first sitting of a course that has none yet (a book course).
+			: { title: t, ...(readDraftMathMode() ? { profile: "math" as const } : {}), ...(readDraftTimebox() ? { timeboxMin: readDraftTimebox()! } : {}), ...(continuesFrom ? (continuesFrom.startsWith("crs_") ? { courseId: continuesFrom } : { continuesFrom }) : {}) },
 		fetchLike,
 		settingsIdentity,
 	);

@@ -80,6 +80,8 @@ export interface ChatSettings {
 	consolidate?: boolean;
 	/** The course this chat is a sitting of (docs/course-plans-plan.md §3). */
 	courseId?: string;
+	/** Practice sessions only: the book course and sections whose exercises this session works (book-courses-plan.md §6). Not a sitting. */
+	bookPractice?: { courseId: string; sections: string[] };
 }
 
 export const TEACHING_PROFILES = ["math"] as const;
@@ -249,6 +251,23 @@ export const HANDOFF_TEXT =
 	"Find the unconditional truths, plan the motivated derivations/discoveries, so every reasoning step has to land as obviously true. " +
 	"Take your time here and really think this through. " +
 	"When it's genuinely reasoned out, call plan_init and present the plan; I'll accept it or ask for changes.";
+
+/** The handoff wake in a course sitting that continues earlier ones
+ *  (course-plans-plan.md §5; the 2026-11-25 sitting re-planned the whole
+ *  course from scratch under HANDOFF_TEXT). */
+export const COURSE_CONTINUATION_HANDOFF_TEXT =
+	"Next: this sitting continues the course, so don't plan it from scratch. " +
+	"Keep the course map: call plan_init with the whole course map (every existing node id kept; add nodes only where the recap showed a gap or the material needs them). " +
+	"Then propose this sitting's goals as a slice of the map with set_goals, sized to the time, and present them; I'll accept them or ask for changes.";
+
+/** The handoff wake in a book course (book-courses-plan.md §5): the book sets
+ *  the order, so the teacher slices the spine instead of designing a path. */
+export const BOOK_HANDOFF_TEXT =
+	"Next: this is a book course, so the book sets the order: don't design a teaching path. " +
+	"If I haven't chosen where to start in the book yet, suggest a start from the probe, ask me, and record my choice with book_start. " +
+	"Then read the next items from the position with book_read, bind them to concepts with plan_init (bookItems; mermaid only for detour nodes), " +
+	"set this sitting's goals as a spine range with set_goals, and present them: the items in book order, any detours you plan and why, and the time. " +
+	"I'll accept it or ask for changes.";
 
 // ─── Practice sessions (owner, 2026-10-04) — marker + ack texts ──────────────
 // Single-sourced here per the marker law: the model-facing text of every

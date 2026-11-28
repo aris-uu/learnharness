@@ -13,6 +13,7 @@
  */
 import type { PlanEdge, PlanNode, PlanTree } from "./contracts/plan.ts";
 import type { SessionGoal } from "./session-clock.ts";
+import type { CourseBook } from "./book-course.ts";
 
 export const COURSE_FORMAT = 2;
 export const COURSE_ID_PATTERN = /^crs_[A-Za-z0-9_-]+$/;
@@ -54,6 +55,8 @@ export interface CourseRecord {
 	map: PlanTree;
 	mapHistory: Array<{ at: string; chatId: string; tree: PlanTree }>;
 	sittings: CourseSitting[];
+	/** A book course (docs/book-courses-plan.md): the book, scope, bindings and settings. */
+	book?: CourseBook;
 }
 
 /** The courses store port (adapter: src/store/courses.ts). */
@@ -175,6 +178,8 @@ export function courseSeed(input: {
 	chatId: string;
 	views: readonly CourseNodeView[];
 	sittingTitle: (chatId: string) => string;
+	/** Book courses: the book's spine replaces the map list; `views` then holds only detour nodes. */
+	bookPart?: string;
 }): string {
 	const { course, chatId, views } = input;
 	const index = course.sittings.findIndex((s) => s.chatId === chatId);
@@ -192,11 +197,16 @@ export function courseSeed(input: {
 		? views.map((v) => `- ${STATE_MARK[v.state]} \`${v.id}\` ${v.title}${v.state === "stale" ? " (stale: solid once, recall now below target)" : ""}${v.habits.length ? ` [habits: ${v.habits.join(", ")}]` : ""}`).join("\n")
 		: "(no map yet)";
 	const edges = course.map.edges.length ? `\nEdges (prerequisite → dependent): ${course.map.edges.map((e: PlanEdge) => `${e.from}→${e.to}`).join(", ")}` : "";
+	const mapPart = input.bookPart
+		? [input.bookPart, views.length ? `## Detour nodes on the map (not from the book)\n${map}` : ""].filter(Boolean).join("\n\n")
+		: `## Course map (${progress.done}/${progress.total} done; ✓ done, ~ stale, … started, · later)\n${map}${edges}`;
 	return [
 		`# Course: ${course.title} · sitting ${number} of this course`,
-		"This chat is one sitting of a longer course. The course map below is the big picture and lasts across sittings; this sitting's goals are a slice of it.",
-		sources,
-		`## Course map (${progress.done}/${progress.total} done; ✓ done, ~ stale, … started, · later)\n${map}${edges}`,
+		input.bookPart
+			? "This chat is one sitting of a course that follows a book. The book's spine below is the big picture and lasts across sittings; this sitting's goals are the next range of it."
+			: "This chat is one sitting of a longer course. The course map below is the big picture and lasts across sittings; this sitting's goals are a slice of it.",
+		input.bookPart && !course.sources.length && !course.digest ? "" : sources,
+		mapPart,
 		earlier.length ? `## Earlier sittings\n${earlier.map((s, i) => sittingLine(s, i, input.sittingTitle)).join("\n")}` : "",
 		carriedGoals(earlier),
 		lastHandoff?.handoff ? `## Last hand-off${lastHandoff.handoffSource === "reconstructed" ? " (reconstructed at adoption, not written at a close: verify before relying on it)" : ""}\n${lastHandoff.handoff.trim()}` : "",

@@ -15,7 +15,10 @@ import type { FsrsWeightsStore } from "../../core/memory/fsrs.ts";
 import { owedContrasts } from "../../core/memory/review.ts";
 import { pickedItems } from "./review.ts";
 import { COURSE_DIGEST_MAX_CHARS, type CourseStore } from "../../core/course.ts";
-import { courseFacts, courseOfChat, ensureCourseForChat, saveDigest, syncSitting, type CoursePorts } from "../../core/course-ops.ts";
+import { courseFacts, courseOfChat, courseViews, ensureCourseForChat, saveDigest, syncSitting, type CoursePorts } from "../../core/course-ops.ts";
+import type { BookStore } from "../../core/book.ts";
+import { bookGoalWarnings } from "../../core/book-course.ts";
+import { bookContextOf, positionNote } from "./book.ts";
 
 export const SET_GOALS_TOOL = "set_goals";
 export const CLOSE_SESSION_TOOL = "close_session";
@@ -47,7 +50,7 @@ const closeInput = Type.Object({
 
 const CREDITED = new Set(["correct", "correct_slow"]);
 
-export function timeboxTools(ctx: { chatId: string; chatStore: ChatStore; courseStore?: CourseStore; mathStore?: MathStore; weightsStore?: FsrsWeightsStore }): Record<string, AgentTool<any>> {
+export function timeboxTools(ctx: { chatId: string; chatStore: ChatStore; courseStore?: CourseStore; mathStore?: MathStore; weightsStore?: FsrsWeightsStore; bookStore?: BookStore }): Record<string, AgentTool<any>> {
 	const record = () => ctx.chatStore.getChat(ctx.chatId);
 	const ports = () => ctx.courseStore ? { chatStore: ctx.chatStore, courseStore: ctx.courseStore, ...(ctx.mathStore ? { mathStore: ctx.mathStore } : {}), ...(ctx.weightsStore ? { weights: () => ctx.weightsStore!.read() } : {}) } : null;
 	return {
@@ -67,7 +70,18 @@ export function timeboxTools(ctx: { chatId: string; chatStore: ChatStore; course
 				if (unknown.length) return { ok: false, error: `Not plan_init slugs: ${unknown.join(", ")}. Call plan_init first, then use its slugs.` };
 				const next: SessionGoal[] = goals.map((g) => ({ ...g, status: "open" }));
 				ctx.chatStore.saveSettings(ctx.chatId, { ...chat.settings, timebox: { ...state, goals: next } });
-				return { text: JSON.stringify({ ok: true, goals: next.map((g) => g.id), ...(state.goals?.length ? { changed: true } : {}) }), details: { ok: true, goals: next } };
+				// Book courses (docs/book-courses-plan.md §5.2): goals follow the book and fit the time. Warnings only.
+				const bookWarnings = (() => {
+					if (!ctx.courseStore || !ctx.bookStore) return [];
+					const bctx = { chatId: ctx.chatId, chatStore: ctx.chatStore, courseStore: ctx.courseStore, bookStore: ctx.bookStore, ...(ctx.mathStore ? { mathStore: ctx.mathStore } : {}) };
+					const b = bookContextOf(bctx);
+					if (!b) return [];
+					const p = ports();
+					const states = new Map((p ? courseViews(p, b.course, { excludeChatId: ctx.chatId }) : []).map((v) => [v.id, v.state]));
+					const budget = chat.settings?.timeboxMin ? chat.settings.timeboxMin + (state.extendedMin ?? 0) : undefined;
+					return [...bookGoalWarnings({ pack: b.pack, index: b.index, book: b.book, goalNodeIds: goals.flatMap((g) => g.nodeIds), states, ...(budget ? { budgetMin: budget } : {}) }), positionNote(bctx) ?? ""].filter(Boolean);
+				})();
+				return { text: JSON.stringify({ ok: true, goals: next.map((g) => g.id), ...(state.goals?.length ? { changed: true } : {}), ...(bookWarnings.length ? { book: bookWarnings } : {}) }), details: { ok: true, goals: next } };
 			}),
 		},
 		[CLOSE_SESSION_TOOL]: {

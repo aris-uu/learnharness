@@ -1,7 +1,9 @@
 import { Type } from "typebox";
 import { recordDigestTool, RECORD_DIGEST_TOOL, timeboxTools } from "./tools/timebox.ts";
 import type { CourseStore } from "../core/course.ts";
-import { courseOfChat } from "../core/course-ops.ts";
+import { courseOfChat, handoffTextFor } from "../core/course-ops.ts";
+import type { BookStore } from "../core/book.ts";
+import { BOOK_TOOL_NAMES, bookContextOf, bookTools } from "./tools/book.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { invalidInputResult, questionResult, serverExecute } from "./tool-execute.ts";
 import {
@@ -289,7 +291,19 @@ export interface ProberToolContext extends ProbeDoneContext {
 	weightsStore?: FsrsWeightsStore;
 	/** Courses: present = record_digest when this chat is a course sitting. */
 	courseStore?: CourseStore;
+	/** Book packs: present = the book_* tools in a book course sitting. */
+	bookStore?: BookStore;
 }
+
+/** The book tools, in a sitting of a book course whose book is installed (tools/book.ts). */
+export function bookToolsFor(ctx: { chatId: string; chatStore: PlanToolContext["chatStore"]; courseStore?: CourseStore; bookStore?: BookStore; mathStore?: MathStore }, only?: readonly string[]): Record<string, AgentTool<any>> {
+	if (!ctx.courseStore || !ctx.bookStore) return {};
+	const bctx = { chatId: ctx.chatId, chatStore: ctx.chatStore, courseStore: ctx.courseStore, bookStore: ctx.bookStore, ...(ctx.mathStore ? { mathStore: ctx.mathStore } : {}) };
+	return bookContextOf(bctx) ? bookTools(bctx, only ? { only } : {}) : {};
+}
+
+/** The prober places the learner: it reads the book and records the start, but grades no exercises and never sees solutions. */
+const PROBER_BOOK_TOOLS = BOOK_TOOL_NAMES.filter((name) => name !== "book_exercise" && name !== "book_solution");
 
 /** search_evidence for math mode, when the composition root wired the ledger. */
 function evidenceSearch(
@@ -314,11 +328,15 @@ export function createProberTools(
 ): Record<string, AgentTool<any>> {
 	// probe_done is re-added AFTER the filter, always-on by construction — it
 	// is how the phase ENDS; a prober that can never conclude is a lockout.
-	const done = probeDoneTool(ctx);
+	const done = probeDoneTool({
+		...ctx,
+		...(ctx.courseStore ? { handoffText: () => handoffTextFor({ chatStore: ctx.chatStore, courseStore: ctx.courseStore!, ...(ctx.bookStore ? { bookStore: ctx.bookStore } : {}) }, ctx.chatId) } : {}),
+	});
 	// A course sitting's prober may transcribe the sources (course-plans-plan.md §4).
 	const digest: Record<string, AgentTool<any>> = ctx.courseStore && courseOfChat({ chatStore: ctx.chatStore, courseStore: ctx.courseStore }, ctx.chatId)
 		? { [RECORD_DIGEST_TOOL]: recordDigestTool(ctx.chatId, () => ({ chatStore: ctx.chatStore, courseStore: ctx.courseStore! })) }
 		: {};
+	const book = bookToolsFor(ctx, PROBER_BOOK_TOOLS);
 	// The job tools build over the SAME context/gates as the teacher's
 	// (one builder, one gating semantic); the prober carries a SUBSET:
 	const jobs = jobTools({
@@ -372,6 +390,7 @@ export function createProberTools(
 				...evidenceSearch(ctx, profile),
 				...done,
 				...digest,
+				...book,
 			},
 				withoutMechanics(enabled),
 			),
@@ -503,6 +522,7 @@ export function createTeacherTools(
 			...(math?.updateConcept ? { [math.updateConcept.name]: math.updateConcept } : {}),
 			...evidenceSearch(ctx, profile),
 			...planTools(ctx, { mathMode: profile === "math" }),
+			...bookToolsFor(ctx),
 			// Time-boxed sittings: goals and the close (tools/timebox.ts).
 			...(ctx.chatStore.getChat(ctx.chatId)?.settings?.timeboxMin ? timeboxTools(ctx) : {}),
 			...jobTools({ chatId: ctx.chatId, jobStore: ctx.jobStore, spawn: ctx.spawn, searchAvailable: ctx.searchAvailable }),

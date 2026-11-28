@@ -1,0 +1,19 @@
+{
+	"format": 1,
+	"id": "bk_fixture-metric",
+	"title": "A Fixture Book on Metric Spaces",
+	"authors": ["Test Author"],
+	"edition": "1",
+	"language": "en",
+	"pageOffset": 10,
+	"assumes": "Basic set theory and the real numbers.",
+	"toc": [
+		{ "id": "1", "number": "Chapter 1", "title": "Metric spaces", "pages": [1, 20], "children": [
+			{ "id": "1.1", "number": "§1.1", "title": "Metrics", "pages": [1, 8], "file": "sections/1.1.md" },
+			{ "id": "1.2", "number": "§1.2", "title": "Open sets", "pages": [9, 20], "file": "sections/1.2.md" }
+		] },
+		{ "id": "2", "number": "Chapter 2", "title": "Continuity", "pages": [21, 30], "children": [
+			{ "id": "2.1", "number": "§2.1", "title": "Continuous maps", "pages": [21, 30], "file": "sections/2.1.md", "optional": true }
+		] }
+	]
+}

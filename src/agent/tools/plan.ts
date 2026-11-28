@@ -14,6 +14,8 @@ import {
 	type Concept, type ConceptScopeInput, type MathStore,
 } from "../../core/math-concepts.ts";
 import { storeSnapshot } from "../../core/memory/items.ts";
+import type { BookStore } from "../../core/book.ts";
+import { bookContextOf, bookItemsInput, bookPlan, positionNote } from "./book.ts";
 
 /** The binding-id reminder riding plan_init's slim content (owner,
  *  2026-10-09): plan_init is the exact moment the node ids become
@@ -33,6 +35,8 @@ export interface PlanToolContext {
 	courseStore?: CourseStore;
 	/** The global math record (concepts + attempts): present = math-mode node ids are global concepts. */
 	mathStore?: MathStore;
+	/** Book packs: present = a book course's map is generated from its book (tools/book.ts). */
+	bookStore?: BookStore;
 }
 
 /**
@@ -83,6 +87,17 @@ const planInitInput = Type.Object({
 			"The only strict rule: ids are permanent lowercase slugs (a-z, 0-9, hyphens/underscores) — checks reference them via nodeId. " +
 			"Titles are free single-line text; `-->` means 'from = prerequisite' (chains fine); no subgraphs, styles, or classes.",
 	}),
+});
+
+/** plan_init in a book course (docs/book-courses-plan.md §4): the spine is
+ *  generated from the bound items; mermaid carries detours only. */
+const bookPlanInitInput = Type.Object({
+	bookItems: Type.Optional(bookItemsInput),
+	concepts: Type.Optional(Type.Array(conceptScopeInput, { description: "The scope of every NEW detour concept in mermaid (book items take the book's statement automatically)." })),
+	mermaid: Type.Optional(Type.String({
+		description: "Detour nodes only (not from the book), e.g.:\ngraph TD\n  epsilon-delta-warmup[ε-δ warm-up] --> limit-def-2-1\n" +
+			"An edge may point at a spine node's concept id. Omit to keep the map's current detours.",
+	})),
 });
 
 /** Math mode's soft scope guard (2026-11-18): past this many nodes, or from
@@ -148,7 +163,10 @@ export function budgetPlanWarnings(nodeIds: readonly string[], messages: readonl
 export function planTools(ctx: PlanToolContext, options: { mathMode?: boolean } = {}): Record<string, AgentTool<any>> {
 	const chat = ctx.courseStore ? ctx.chatStore.getChat(ctx.chatId) : null;
 	const inCourse = !!chat && (!!chat.settings?.courseId || (!!chat.settings?.timeboxMin && (chat.kind ?? "teach") === "teach"));
-	const size = inCourse
+	const bookCourse = !!chat && !!ctx.courseStore && !!bookContextOf({ chatId: ctx.chatId, chatStore: ctx.chatStore, courseStore: ctx.courseStore, ...(ctx.bookStore ? { bookStore: ctx.bookStore } : {}), ...(ctx.mathStore ? { mathStore: ctx.mathStore } : {}) });
+	const size = bookCourse
+		? "This session is a sitting of a BOOK COURSE: the map is generated from the book. Pass `bookItems` to bind the items of the slice you are about to teach (the spine nodes and the book's edges are added for you); `mermaid` holds only detour nodes. "
+		: inCourse
 		? "This session is a sitting of a COURSE: the map is the whole course's map, as many nodes as the learner's material needs (the full syllabus or problem set), one reasoning step per node. Keep every existing node id; the sitting's goals (set_goals) are the slice that fits the time. "
 		: "5–15 nodes: a map, not a syllabus — one reasoning step per node, compress. ";
 	return {
@@ -165,25 +183,37 @@ export function planTools(ctx: PlanToolContext, options: { mathMode?: boolean } 
 					? " MATH MODE: node ids are GLOBAL concept ids shared by every session. Reuse the id of an existing concept for the same idea (search_evidence finds them), so its evidence and memory carry over. " +
 						"Every NEW id needs an entry in `concepts`: kind and statement (exactly what is tested; one concept = one testable unit). New ids must name the idea specifically (not \"definition\" or \"held\")."
 					: ""),
-			parameters: planInitInput,
-			execute: serverExecute("plan_init", planInitInput, async ({ mermaid, concepts }) => {
+			parameters: bookCourse ? bookPlanInitInput : planInitInput,
+			execute: serverExecute("plan_init", bookCourse ? bookPlanInitInput : planInitInput, async (input: { mermaid?: string; concepts?: Array<ConceptScopeInput & { id: string }>; bookItems?: Array<{ itemId: string; conceptId: string; relation?: "same" | "variant"; variantOf?: string; learnerConfirmed?: boolean }> }) => {
 				const { chatId, chatStore } = ctx;
+				const { mermaid, concepts } = input;
 				const record = chatStore.getChat(chatId);
 				if (!record) return { ok: false, error: `Chat not found: ${chatId}` };
 
-				const parsed = parseMermaidPlan(mermaid);
-				if (!parsed.ok || !parsed.plan) {
+				const parsed = mermaid?.trim() ? parseMermaidPlan(mermaid) : null;
+				if (parsed && (!parsed.ok || !parsed.plan)) {
 					// The parser collects every problem; the teacher fixes and retries.
 					// No tree echo — the model needs the problems, not a restatement of
 					// the map it is rewriting (owner, context diet 2026-10-09).
 					return { ok: false, error: parsed.problems.join("\n") };
 				}
+				// BOOK COURSES (docs/book-courses-plan.md §4): the spine is the map; mermaid adds detours.
+				const book = ctx.courseStore
+					? bookPlan({ chatId, chatStore, courseStore: ctx.courseStore, ...(ctx.bookStore ? { bookStore: ctx.bookStore } : {}), ...(ctx.mathStore ? { mathStore: ctx.mathStore } : {}) }, {
+						...(input.bookItems ? { bookItems: input.bookItems } : {}),
+						...(parsed?.plan ? { detours: parsed.plan } : {}),
+					})
+					: null;
+				if (book && "error" in book) return { ok: false, error: book.error };
+				if (!book && !parsed?.plan) return { ok: false, error: "mermaid is required: the map as a mermaid graph block." };
 				try {
 					// createTree validates the structure (duplicate ids, missing
 					// edge endpoints, self-loops, cycles → PlanTreeError).
-					const next = createTree(parsed.plan.nodes, parsed.plan.edges);
+					const next = book ? createTree(book.tree.nodes, book.tree.edges) : createTree(parsed!.plan!.nodes, parsed!.plan!.edges);
+					if (book && next.nodes.length === 0) return { ok: false, error: "The map is empty: bind the slice's items with bookItems (book_read shows their ids)." };
 					// GLOBAL CONCEPTS (docs/global-concepts-plan.md): in math mode a node id IS a concept id.
-					const conceptPlan = options.mathMode && ctx.mathStore ? planConcepts(ctx.mathStore, next, concepts ?? [], chatId) : null;
+					const scopes = [...(concepts ?? []), ...(book?.scopes.filter((s) => !(concepts ?? []).some((c) => c.id === s.id)) ?? [])];
+					const conceptPlan = (options.mathMode || book) && ctx.mathStore ? planConcepts(ctx.mathStore, next, scopes, chatId) : null;
 					if (conceptPlan && conceptPlan.problems.length) return { ok: false, error: conceptPlan.problems.join("\n") };
 					const budget = record.settings?.timeboxMin;
 					// THE MAP IS THE COURSE'S (course-plans-plan.md §4): a time-boxed
@@ -206,6 +236,7 @@ export function planTools(ctx: PlanToolContext, options: { mathMode?: boolean } 
 					if (conceptPlan) conceptPlan.commit();
 					chatStore.saveTree(chatId, next);
 					if (ports && course) saveCourseMap(ports, course, next, chatId);
+					if (book) book.commit();
 					// Context diet: content = the validated nodeIds + the reminder (the
 				// ids just became binding for every quiz/explain call); details =
 					// the full tree for the record/UI — the plan popup's latestTree
@@ -217,7 +248,8 @@ export function planTools(ctx: PlanToolContext, options: { mathMode?: boolean } 
 							reminder: PLAN_NODE_IDS_REMINDER,
 							...(conceptPlan?.reused.length ? { reusedConcepts: conceptPlan.reused, reuseNote: "These ids already existed: their evidence and memory carry over. If one is a different idea that only shares the id, rename that node and re-call plan_init." } : {}),
 							...(conceptPlan?.similar.length ? { possibleDuplicates: conceptPlan.similar } : {}),
-							...(warnings.length > 0 ? { scopeWarnings: warnings } : {}),
+							...(warnings.length > 0 && !book ? { scopeWarnings: warnings } : {}),
+							...(book ? { book: positionNote({ chatId, chatStore, courseStore: ctx.courseStore!, ...(ctx.bookStore ? { bookStore: ctx.bookStore } : {}), ...(ctx.mathStore ? { mathStore: ctx.mathStore } : {}) }) } : {}),
 						}),
 						details: { ok: true, tree: next },
 					};

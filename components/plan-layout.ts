@@ -42,6 +42,8 @@ import { curveBasis, line } from "d3-shape";
 export interface LayoutNode {
 	id: string;
 	title: string;
+	/** Book courses: book items vs the tutor's detours (drawn dashed). */
+	origin?: "book" | "detour";
 }
 
 /** The label font's answers, all in px. `lines` breaks a title into lines

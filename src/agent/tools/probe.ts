@@ -13,6 +13,8 @@ export interface ProbeDoneContext {
 	/** Queue the handoff steer (the wake pipeline — src/server/jobs.ts).
 	 *  Injected so this module never imports the server seam. */
 	deliver: (steer: SteerMessage) => void;
+	/** A course or book sitting's own wake text (core/course-ops.ts handoffTextFor); absent: HANDOFF_TEXT. */
+	handoffText?: () => string | undefined;
 }
 
 /** Does the transcript already carry a concluded probe (any state)?
@@ -79,7 +81,7 @@ export function probeDoneTool(ctx: ProbeDoneContext): Record<string, AgentTool<a
 					return { ok: false, error: "The probe is already concluded — probe_done fires exactly once." };
 				}
 				try {
-					ctx.deliver(buildProbeHandoffSteer(ctx.chatId));
+					ctx.deliver(buildProbeHandoffSteer(ctx.chatId, ctx.handoffText?.()));
 				} catch (err) {
 					console.error(`[chat ${ctx.chatId}] probe handoff queueing failed:`, err);
 					// The handoff is recoverable-by-design (the next client message

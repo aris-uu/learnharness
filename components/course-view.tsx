@@ -10,6 +10,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 import { stashContinueDraft } from "@/components/math-mode";
+import { stashOpeningPrompt } from "@/components/opening-prompt";
 import type { ChatCourseView } from "@/components/plan-block";
 
 type NodeState = ChatCourseView["nodes"][number]["state"];
@@ -18,8 +19,23 @@ const STATE_MARK: Record<NodeState, string> = { done: "✓", stale: "~", started
 const GOAL_MARK: Record<string, string> = { met: "✓", partial: "◐", unmet: "✗", open: "○" };
 
 export interface CourseSource { chatId: string; messageId: string; text: string; attachments: string[] }
+/** A book course's book (src/server/courses.ts CourseBookView). */
+export interface CourseBookPageView {
+	bookId: string;
+	title: string;
+	installed: boolean;
+	scope: { from: string; to: string };
+	start?: string;
+	proofMode: string;
+	skip: string[];
+	next?: string;
+	spine: Array<{ itemId: string; label: string; sectionId: string; page?: number; conceptId?: string; state: NodeState; skipped: boolean; beforeStart: boolean }>;
+	sections: Array<{ id: string; title: string; exercises: { total: number; solved: number; attempted: number; skipped: number } }>;
+	practice: Array<{ chatId: string; title: string; sections: string[]; createdAt: string }>;
+}
 export type CoursePageView = ChatCourseView & {
 	course: ChatCourseView["course"] & { createdAt: string; updatedAt: string; sources: CourseSource[] };
+	book?: CourseBookPageView;
 };
 
 async function send(url: string, init: RequestInit): Promise<{ ok: boolean; body: Record<string, unknown> }> {
@@ -57,8 +73,12 @@ export function CoursePage({ initial }: { initial: CoursePageView }) {
 	};
 	const last = view.sittings.at(-1);
 	const nextSitting = () => {
-		if (!last) return;
-		if (!stashContinueDraft({ text: `Next sitting of "${view.course.title}".`, continuesFrom: last.chatId })) { setError("Could not open the new session draft."); return; }
+		// A book course's first sitting has no earlier chat: the draft names the course itself.
+		const draft = last
+			? { text: `Next sitting of "${view.course.title}".`, continuesFrom: last.chatId }
+			: view.book ? { text: `First sitting of "${view.course.title}".`, continuesFrom: view.course.id } : null;
+		if (!draft) return;
+		if (!stashContinueDraft(draft)) { setError("Could not open the new session draft."); return; }
 		router.push("/chat/new");
 	};
 	const byState = useMemo(() => {
@@ -73,9 +93,9 @@ export function CoursePage({ initial }: { initial: CoursePageView }) {
 				<input value={title} onChange={(e) => setTitle(e.target.value)} onBlur={() => title.trim() && title !== view.course.title && patch({ title }, "title")}
 					aria-label="Course title" data-testid="course-title"
 					className="min-w-0 flex-1 bg-transparent font-serif text-2xl outline-none focus:underline" />
-				<button type="button" onClick={nextSitting} disabled={!last} data-testid="course-next-sitting"
+				<button type="button" onClick={nextSitting} disabled={!last && !view.book} data-testid="course-next-sitting"
 					className="rounded-full bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-50">
-					Start the next sitting
+					{last ? "Start the next sitting" : "Start the first sitting"}
 				</button>
 			</div>
 			<p className="mt-1 text-sm text-muted-foreground">
@@ -84,8 +104,10 @@ export function CoursePage({ initial }: { initial: CoursePageView }) {
 			</p>
 			{error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
 
+			{view.book && <BookSpine book={view.book} courseId={view.course.id} />}
+
 			<section className="mt-6">
-				<h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Map</h2>
+				<h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">{view.book ? "Map (bound items and detours)" : "Map"}</h2>
 				{view.nodes.length === 0 ? <p className="mt-2 text-sm text-muted-foreground">No map yet: the first sitting&apos;s plan becomes the course map.</p> : (
 					<div className="mt-2 grid gap-4 sm:grid-cols-2">
 						{(Object.keys(byState) as NodeState[]).filter((state) => byState[state].length).map((state) => (
@@ -252,17 +274,156 @@ export function GroupSessions({ courseId, onDone }: { courseId?: string; onDone:
 	);
 }
 
+/** A book course's spine (docs/book-courses-plan.md §7): the book's sections in scope, their items with states and the position, and their exercises with a way to practise them. */
+function BookSpine({ book, courseId }: { book: CourseBookPageView; courseId: string }) {
+	const router = useRouter();
+	const [error, setError] = useState<string | null>(null);
+	const [starting, setStarting] = useState<string | null>(null);
+	const itemsBySection = useMemo(() => {
+		const out = new Map<string, CourseBookPageView["spine"]>();
+		for (const item of book.spine) out.set(item.sectionId, [...(out.get(item.sectionId) ?? []), item]);
+		return out;
+	}, [book.spine]);
+	const nextSection = book.spine.find((s) => s.itemId === book.next)?.sectionId;
+	const [open, setOpen] = useState<Set<string>>(() => new Set(nextSection ? [nextSection] : book.sections.slice(0, 1).map((s) => s.id)));
+	const toggle = (id: string) => setOpen((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+	const practise = async (sectionId: string) => {
+		setError(null);
+		setStarting(sectionId);
+		try {
+			const res = await send("/api/chats", { method: "POST", body: JSON.stringify({ kind: "practice", courseId, bookSections: [sectionId] }) });
+			if (!res.ok || typeof res.body.id !== "string") { setError(String(res.body.error ?? "Could not start the practice session.")); return; }
+			if (!stashOpeningPrompt(res.body.id, `Practise the exercises of §${sectionId}.`)) { setError("Could not open the practice session."); return; }
+			router.push(`/chat/${res.body.id}`);
+		} finally { setStarting(null); }
+	};
+	return (
+		<section className="mt-6" data-testid="course-book">
+			<div className="flex items-baseline gap-3">
+				<h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Book</h2>
+				<Link href={`/books?book=${encodeURIComponent(book.bookId)}`} className="text-xs text-muted-foreground hover:text-foreground">Review the transcription</Link>
+			</div>
+			<p className="mt-1 text-sm">
+				<span className="font-medium">{book.title}</span>
+				<span className="ml-2 text-xs text-muted-foreground">
+					§{book.scope.from}–§{book.scope.to} · proofs: {book.proofMode}{book.start ? ` · starts at ${book.start}` : " · start: chosen in the first sitting"}{book.next ? ` · next: ${book.next}` : ""}
+				</span>
+			</p>
+			{!book.installed && <p className="mt-1 text-sm text-destructive">The book {book.bookId} is not installed: run npm run book -- import &lt;pack-dir&gt;.</p>}
+			{error && <p role="alert" className="mt-1 text-sm text-destructive">{error}</p>}
+			<div className="mt-2 divide-y rounded-lg border">
+				{book.sections.map((section) => {
+					const items = itemsBySection.get(section.id) ?? [];
+					const done = items.filter((i) => i.state === "done").length;
+					const ex = section.exercises;
+					const isOpen = open.has(section.id);
+					return (
+						<div key={section.id} data-testid={`book-section-${section.id}`} className="px-3 py-2">
+							<div className="flex items-center gap-2 text-sm">
+								<button type="button" onClick={() => toggle(section.id)} className="min-w-0 flex-1 truncate text-left font-medium hover:underline" aria-expanded={isOpen}>
+									§{section.id} {section.title}{book.skip.includes(section.id) ? " (skipped)" : ""}
+								</button>
+								<span className="shrink-0 text-xs tabular-nums text-muted-foreground">{done}/{items.length} items</span>
+								{ex.total > 0 && (
+									<>
+										<span className="shrink-0 text-xs tabular-nums text-muted-foreground" title={`${ex.solved} solved, ${ex.attempted} attempted, ${ex.skipped} skipped`}>
+											exercises {ex.solved}/{ex.total}{ex.attempted ? ` (+${ex.attempted} tried)` : ""}
+										</span>
+										<button type="button" disabled={starting !== null} onClick={() => void practise(section.id)} data-testid={`book-practice-${section.id}`}
+											className="shrink-0 rounded-md border px-2 py-0.5 text-xs hover:bg-accent disabled:opacity-50">
+											{starting === section.id ? "Starting…" : "Practise"}
+										</button>
+									</>
+								)}
+							</div>
+							{isOpen && (
+								<ul className="mt-1 space-y-0.5 text-sm">
+									{items.length === 0 && <li className="text-xs text-muted-foreground">No definitions or results in this section{book.installed ? "" : " (book not installed)"}.</li>}
+									{items.map((item) => (
+										<li key={item.itemId} data-testid={`book-item-${item.itemId}`} data-state={item.state}
+											className={cn((item.state === "later" || item.skipped || item.beforeStart) && "text-muted-foreground", item.skipped && "line-through")}>
+											<span aria-hidden className="mr-1.5">{STATE_MARK[item.state]}</span>{item.label}
+											{item.page !== undefined && <span className="ml-1 text-xs text-muted-foreground">p. {item.page}</span>}
+											{!item.conceptId && <span className="ml-1 text-xs text-muted-foreground">(not bound yet)</span>}
+											{book.next === item.itemId && <span className="ml-1 text-xs font-medium text-primary">← next</span>}
+										</li>
+									))}
+								</ul>
+							)}
+						</div>
+					);
+				})}
+			</div>
+			{book.practice.length > 0 && (
+				<div className="mt-3">
+					<h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Exercise practice</h3>
+					<ul className="mt-1 space-y-0.5 text-sm">
+						{book.practice.map((p) => (
+							<li key={p.chatId}><Link href={`/chat/${p.chatId}`} className="hover:underline">{p.title}</Link><span className="ml-2 text-xs text-muted-foreground">{p.createdAt.slice(0, 10)}</span></li>
+						))}
+					</ul>
+				</div>
+			)}
+		</section>
+	);
+}
+
+/** "New course from a book" (docs/book-courses-plan.md §8.1): pick an installed pack and the scope. */
+function NewBookCourse({ books, onDone }: { books: Array<{ id: string; title: string; authors: string[]; sections: number }>; onDone: (courseId: string) => void }) {
+	const [bookId, setBookId] = useState(books[0]?.id ?? "");
+	const [title, setTitle] = useState("");
+	const [from, setFrom] = useState("");
+	const [to, setTo] = useState("");
+	const [proofMode, setProofMode] = useState("mixed");
+	const [error, setError] = useState<string | null>(null);
+	if (!books.length) return <p className="mt-3 text-sm text-muted-foreground">No books installed. Convert one into a book pack (docs/book-pack-format.md), then run npm run book -- import &lt;pack-dir&gt;.</p>;
+	const create = async () => {
+		setError(null);
+		const res = await send("/api/courses", { method: "POST", body: JSON.stringify({ action: "book", bookId, title, from, to, proofMode }) });
+		if (!res.ok || typeof res.body.courseId !== "string") { setError(String(res.body.error ?? "Could not create the course.")); return; }
+		onDone(res.body.courseId);
+	};
+	const field = "rounded-md border bg-background px-2 py-1 text-sm";
+	return (
+		<div className="mt-3 space-y-2 rounded-lg border p-3 text-sm" data-testid="new-book-course">
+			<label className="flex items-center gap-2">Book
+				<select value={bookId} onChange={(e) => setBookId(e.target.value)} className={field}>
+					{books.map((b) => <option key={b.id} value={b.id}>{b.title}{b.authors.length ? `, ${b.authors.join(", ")}` : ""}</option>)}
+				</select>
+			</label>
+			<div className="flex flex-wrap items-center gap-2">
+				<input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Course title (default: the book's)" className={cn(field, "min-w-64 flex-1")} />
+				<input value={from} onChange={(e) => setFrom(e.target.value)} placeholder="From section (e.g. 1.1)" className={cn(field, "w-40")} />
+				<input value={to} onChange={(e) => setTo(e.target.value)} placeholder="To section (e.g. 4)" className={cn(field, "w-40")} />
+				<select value={proofMode} onChange={(e) => setProofMode(e.target.value)} className={field} aria-label="Proofs">
+					<option value="mixed">Proofs: mixed</option>
+					<option value="reconstruct">Proofs: reconstruct</option>
+					<option value="read">Proofs: read</option>
+				</select>
+			</div>
+			<p className="text-xs text-muted-foreground">Leave the sections empty for the whole book. Where to start is decided in the first sitting, after the placement probe.</p>
+			<button type="button" onClick={create} disabled={!bookId} className="rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-50">Create course</button>
+			{error && <p role="alert" className="text-destructive">{error}</p>}
+		</div>
+	);
+}
+
 /** The course list (/course): every course with its progress, and the grouping flow for a new one. */
-export function CourseList({ courses }: { courses: Array<{ id: string; title: string; updatedAt: string; sittings: string[]; progress: { done: number; total: number } }> }) {
+export function CourseList({ courses, books = [] }: { courses: Array<{ id: string; title: string; updatedAt: string; sittings: string[]; progress: { done: number; total: number } }>; books?: Array<{ id: string; title: string; authors: string[]; sections: number }> }) {
 	const router = useRouter();
 	const [grouping, setGrouping] = useState(false);
+	const [fromBook, setFromBook] = useState(false);
 	return (
 		<div className="mx-auto w-full max-w-4xl px-6 py-8" data-testid="course-list">
 			<div className="flex items-center justify-between">
-				<h1 className="font-serif text-2xl">Courses</h1>
-				<button type="button" onClick={() => setGrouping((g) => !g)} className="rounded-md border px-3 py-1.5 text-sm hover:bg-accent">{grouping ? "Cancel" : "Group sessions into a course"}</button>
+				<h1 className="font-serif text-2xl">Courses <Link href="/books" className="ml-2 align-middle font-sans text-xs text-muted-foreground hover:text-foreground">Books</Link></h1>
+				<div className="flex gap-2">
+					<button type="button" onClick={() => setFromBook((b) => !b)} data-testid="course-from-book" className="rounded-md border px-3 py-1.5 text-sm hover:bg-accent">{fromBook ? "Cancel" : "New course from a book"}</button>
+					<button type="button" onClick={() => setGrouping((g) => !g)} className="rounded-md border px-3 py-1.5 text-sm hover:bg-accent">{grouping ? "Cancel" : "Group sessions into a course"}</button>
+				</div>
 			</div>
 			<p className="mt-1 text-sm text-muted-foreground">A course keeps the whole map and the sources across sittings. Every time-boxed session starts one; continuing a sitting adds to it.</p>
+			{fromBook && <NewBookCourse books={books} onDone={(id) => router.push(`/course/${id}`)} />}
 			{grouping && <GroupSessions onDone={(id) => router.push(`/course/${id}`)} />}
 			<ul className="mt-4 space-y-2">
 				{courses.length === 0 && <li className="text-sm text-muted-foreground">No courses yet.</li>}

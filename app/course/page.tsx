@@ -1,5 +1,5 @@
 import { CourseList } from "@/components/course-view";
-import { listCourses } from "@/src/server";
+import { listBooks, listCourses } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 export default function CoursesPage() {
 	return (
 		<div className="h-full overflow-y-auto">
-			<CourseList courses={listCourses()} />
+			<CourseList courses={listCourses()} books={listBooks()} />
 		</div>
 	);
 }

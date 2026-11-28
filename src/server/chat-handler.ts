@@ -35,7 +35,7 @@ import { fileAccessPolicy } from "./file-access.ts";
 import { collectToolCallIds } from "./pi/call-ids.ts";
 import { providerEventNote } from "../agent/provider-events.ts";
 import { effectiveSettings, stores } from "./stores.ts";
-import { seedForChat } from "../core/course-ops.ts";
+import { bookPracticeFor, seedForChat } from "../core/course-ops.ts";
 import { coursePorts } from "./courses.ts";
 import { getPluginAgentContributions, getPluginHost } from "./plugins.ts";
 import { mcpToolsForTurn } from "./mcp.ts";
@@ -740,6 +740,17 @@ export async function handleChatInput(
 			resumedHours: record.settings.timebox?.closedAt ? null : resumedAfterHours(record.messages, Date.now()),
 		} : {}),
 		...(record.kind === "review" && record.settings?.consolidate ? { consolidate: true } : {}),
+		// A book practice session works one book course's exercises (book-courses-plan.md §6).
+		...(() => {
+			if (record.kind !== "practice" || !record.settings?.bookPractice) return {};
+			try {
+				const bookPractice = bookPracticeFor(coursePorts(), chatId);
+				return bookPractice ? { bookPractice } : {};
+			} catch (error) {
+				console.error(`[course] book practice seed failed for ${chatId}:`, error);
+				return {};
+			}
+		})(),
 		// A course sitting starts from the whole course (docs/course-plans-plan.md §5).
 		...(() => {
 			if (record.kind === "practice" || record.kind === "review") return {};
@@ -785,6 +796,7 @@ export async function handleChatInput(
 							searchAvailable,
 						},
 						...(graphToolsEnabled(effective) ? { graph: { chatStore: stores.chatStore, graphStore: stores.graphStore } } : {}),
+						...(record.settings?.bookPractice ? { book: { chatId, chatStore: stores.chatStore, courseStore: stores.courseStore, bookStore: stores.bookStore, mathStore: stores.mathStore } } : {}),
 					},
 					agentOpts,
 				)
@@ -800,7 +812,7 @@ export async function handleChatInput(
 						searchAvailable,
 						mathStore: stores.mathStore,
 						weightsStore: stores.fsrsWeightsStore,
-						courseStore: stores.courseStore,
+						courseStore: stores.courseStore, bookStore: stores.bookStore,
 					},
 					agentOpts,
 				)
@@ -821,7 +833,7 @@ export async function handleChatInput(
 						...(graphToolsEnabled(effective) ? { graphStore: stores.graphStore } : {}),
 						mathStore: stores.mathStore,
 						weightsStore: stores.fsrsWeightsStore,
-						courseStore: stores.courseStore,
+						courseStore: stores.courseStore, bookStore: stores.bookStore,
 					},
 					agentOpts,
 				);

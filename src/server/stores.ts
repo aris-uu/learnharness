@@ -15,6 +15,7 @@ import { themeStore } from "../store/themes.ts";
 import { mathStore } from "../store/math.ts";
 import { fsrsWeightsStore } from "../store/fsrs-weights.ts";
 import { courseStore } from "../store/courses.ts";
+import { bookStore } from "../store/books.ts";
 import { resolveSettings, type EffectiveSettings } from "../core/settings-resolution.ts";
 import { syncCustomProvider } from "./custom-provider.ts";
 import { configureWorkerRequestAdmission } from "../agent/worker-request-admission.ts";
@@ -29,6 +30,7 @@ export const stores = {
 	mathStore,
 	fsrsWeightsStore,
 	courseStore,
+	bookStore,
 };
 
 export type Stores = typeof stores;

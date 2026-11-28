@@ -1,6 +1,7 @@
 import { chainsForSelection, formatChainLine, isTimeboxOption } from "@/src/core";
 import { newGraphContextMessage, type GraphContextPick } from "@/src/core";
-import { compactionInFlight, continueCourse, createChat, isTurnRunning, listChats, nextReviewTitle, readSettingsRecord, stores, titleFromPrompt } from "@/src/server";
+import { checkBookPractice, compactionInFlight, continueCourse, createChat, joinCourseSitting, isTurnRunning, listChats, nextReviewTitle, readSettingsRecord, stores, titleFromPrompt } from "@/src/server";
+
 import type { ChatListItem } from "@/src/core";
 
 /** The session picker's list: record-derived summaries (phase, pending
@@ -20,7 +21,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-	const body = (await req.json().catch(() => ({}))) as { title?: unknown; kind?: unknown; graphContext?: unknown; profile?: unknown; timeboxMin?: unknown; consolidate?: unknown; continuesFrom?: unknown; courseId?: unknown };
+	const body = (await req.json().catch(() => ({}))) as { title?: unknown; kind?: unknown; graphContext?: unknown; profile?: unknown; timeboxMin?: unknown; consolidate?: unknown; continuesFrom?: unknown; courseId?: unknown; bookSections?: unknown };
 	const title = typeof body.title === "string" ? body.title : "";
 	// Practice sessions (owner, 2026-10-04): kind "practice" marks the
 	// record — the practice agent + its tools from turn 1, no extraction.
@@ -29,7 +30,17 @@ export async function POST(req: Request) {
 	const kind = body.kind === "practice" ? ("practice" as const) : body.kind === "review" ? ("review" as const) : undefined;
 	const consolidate = kind === "review" && body.consolidate === true;
 	const reviewName = nextReviewTitle(Date.now(), consolidate ? "Consolidate" : "Review");
-	const chat = createChat(kind === "review" ? reviewName : titleFromPrompt(title || "Untitled session"), kind);
+	// Book practice (book-courses-plan.md §6): a practice session over a book course's exercises. Not a sitting.
+	const bookPractice = kind === "practice" && typeof body.courseId === "string" && Array.isArray(body.bookSections)
+		? { courseId: body.courseId, sections: body.bookSections.filter((s): s is string => typeof s === "string").slice(0, 12) }
+		: null;
+	if (bookPractice) {
+		const problem = checkBookPractice(bookPractice);
+		if (problem) return Response.json({ error: problem }, { status: 400 });
+	}
+	const practiceTitle = bookPractice ? `Practice ${bookPractice.sections.map((s) => `§${s}`).join(", ")} · ${stores.courseStore.get(bookPractice.courseId)?.title ?? "book"}` : null;
+	const chat = createChat(kind === "review" ? reviewName : practiceTitle ?? titleFromPrompt(title || "Untitled session"), kind);
+	if (bookPractice) stores.chatStore.saveSettings(chat.id, { ...stores.chatStore.getChat(chat.id)?.settings, bookPractice });
 	// PER-SESSION MODELS (owner, 2026-09-28): a session owns its model +
 	// thinking level from birth — stamped verbatim from the STRONG slot,
 	// the new-session default. From here the strong slot never reaches
@@ -53,10 +64,12 @@ export async function POST(req: Request) {
 	}
 	// Courses (docs/course-plans-plan.md §5): "Start next sitting" from a
 	// course page names the course; it continues from its latest sitting.
-	if (typeof body.continuesFrom !== "string" && typeof body.courseId === "string") {
-		const course = stores.courseStore.get(body.courseId);
-		const last = course?.sittings.at(-1)?.chatId;
+	const joining = kind === undefined && typeof body.continuesFrom !== "string" && typeof body.courseId === "string" ? stores.courseStore.get(body.courseId) : null;
+	if (joining) {
+		const last = joining.sittings.at(-1)?.chatId;
 		if (last) body.continuesFrom = last;
+		// A book course is math only (book-courses-plan.md §11.8): its node ids are global concepts.
+		if (joining.book && kind === undefined) stores.chatStore.saveSettings(chat.id, { ...stores.chatStore.getChat(chat.id)?.settings, profile: "math" });
 	}
 	if (typeof body.continuesFrom === "string" && stores.chatStore.getChat(body.continuesFrom)) {
 		const current = stores.chatStore.getChat(chat.id)?.settings;
@@ -98,6 +111,10 @@ export async function POST(req: Request) {
 	if (kind === undefined && typeof body.continuesFrom === "string" && stores.chatStore.getChat(body.continuesFrom)) {
 		try { courseId = continueCourse(chat.id, body.continuesFrom)?.id; }
 		catch (error) { console.error(`[course] continue failed for ${chat.id}:`, error); }
+	} else if (kind === undefined && joining && !joining.sittings.length) {
+		// The first sitting of a course made from a book has no earlier chat to continue.
+		try { courseId = joinCourseSitting(chat.id, joining.id)?.id; }
+		catch (error) { console.error(`[course] join failed for ${chat.id}:`, error); }
 	}
 	return Response.json({ id: chat.id, title: chat.title, ...(courseId ? { courseId } : {}) });
 }

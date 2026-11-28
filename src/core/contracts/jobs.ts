@@ -483,8 +483,9 @@ function abortText(kind: JobKind): string {
 // (core/contracts/chat.ts — single source); the UI renders the quiet
 // system line off the customType. Nothing human-looking is persisted, ever.
 
-export function buildProbeHandoffSteer(chatId: string): SteerMessage {
-	return newHandoffMessage(chatId);
+/** `content`: a course or book sitting's own wake text (core/course-ops.ts handoffTextFor). */
+export function buildProbeHandoffSteer(chatId: string, content?: string): SteerMessage {
+	return newHandoffMessage(chatId, content);
 }
 
 /** True when the transcript already carries this steer — idempotent

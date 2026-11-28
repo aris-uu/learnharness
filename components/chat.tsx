@@ -83,6 +83,7 @@ import { pendingPluginQuestionOf, pluginQuestionCallsOf } from "@/src/core";
 import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/core";
 import type { PluginQuestionDraft } from "./session-core";
 import { ClosedSittingCard, GoBackMenu, SessionMathModeToggle, SessionTimeboxSelect, useSessionProfile, useSittingState } from "@/components/math-mode";
+import { BookLocationPill } from "@/components/book-block";
 import { goBackMessage } from "@/src/core";
 import { derivePlanStatuses, type PlanNode } from "@/src/core";
 import { SessionFind } from "@/components/session-find";
@@ -1768,6 +1769,7 @@ export function Chat({
 					)}
 					{kind !== "practice" && !review && <SessionMathModeToggle chatId={chatId} profile={teachingProfile} onChange={setTeachingProfile} />}
 					{kind !== "practice" && <SessionTimeboxSelect chatId={chatId} messages={nativeMessages} />}
+					{!review && <BookLocationPill chatId={chatId} revision={nativeMessages.length} />}
 					{teachingProfile === "math" && planTree && (
 						<GoBackMenu tree={planTree} current={planCurrent} messages={nativeMessages} disabled={busy} onPick={(node) => void goBackTo(node)} />
 					)}

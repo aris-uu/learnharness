@@ -215,7 +215,7 @@ export function usePlanLayout(plan: { nodes: readonly LayoutNode[]; edges: Reado
 	// move its boxes. Key the chart and real-font probe on ordered geometry
 	// inputs, not the identities of the record's arrays or view objects.
 	const geometryKey = plan?.nodes.length ? JSON.stringify([
-		plan.nodes.map(({ id, title }) => ({ id, title })),
+		plan.nodes.map(({ id, title, origin }) => ({ id, title, ...(origin ? { origin } : {}) })),
 		plan.edges.map(({ from, to }) => ({ from, to })),
 	]) : "";
 	const [nodes, edges] = useMemo((): readonly [readonly LayoutNode[], ReadonlyArray<{ from: string; to: string }>] => (
@@ -491,13 +491,17 @@ export function PlanDiagram({
 						transform={`translate(${layout.x.get(n.id) ?? 0}, ${layout.y.get(n.id) ?? 0})`}
 						data-testid={`plan-node-${n.id}`}
 						data-status={status}
+						{...(n.origin ? { "data-origin": n.origin } : {})}
 					>
+						{/* A book course's detours (not from the book) are dashed (book-courses-plan.md §7). */}
+						{n.origin === "detour" && <title>Detour: not from the book</title>}
 						{/* Rectangular — no corner rounding (owner). */}
 						<rect
 							width={w}
 							height={h}
 							className={monochrome ? MONO_BOX : BOX[status]}
 							strokeWidth={STROKE_W}
+							{...(n.origin === "detour" ? { strokeDasharray: "6 4" } : {})}
 						/>
 						{glow && (
 							// The current node's highlight: faint yellow, blurred so it

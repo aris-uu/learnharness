@@ -46,6 +46,8 @@ export interface Concept {
 	status: "active" | "retired";
 	/** Concept ids easily confused with this one (consolidation interference grouping). */
 	confusableWith?: string[];
+	/** Book courses: the concept as a book states it (bookId → item and verbatim statement). Reviews quote the rendering the learner learned from. */
+	renderings?: Record<string, { itemId: string; statement: string; label: string }>;
 }
 
 export interface ConceptEdge {
@@ -232,6 +234,12 @@ export function conceptBrief(concept: Concept): Record<string, unknown> {
 		...(concept.checks ? { checks: concept.checks } : {}),
 		...(concept.scopeDraft ? { scopeDraft: true } : {}),
 		...(concept.confusableWith?.length ? { confusableWith: concept.confusableWith } : {}),
+		...(concept.renderings && Object.keys(concept.renderings).length
+			? {
+				asLearnedFrom: Object.entries(concept.renderings).map(([bookId, r]) => ({ book: bookId, item: r.label, statement: r.statement })),
+				asLearnedFromNote: "The learner learned this from the book(s) above: ask and grade in that book's wording and notation.",
+			}
+			: {}),
 	};
 }
 

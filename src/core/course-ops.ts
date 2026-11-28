@@ -10,6 +10,9 @@ import type { MathStore } from "./math-concepts.ts";
 import { storeSnapshot } from "./memory/items.ts";
 import type { FsrsWeights } from "./memory/fsrs.ts";
 import { danglingQuestionOf, type LhMessage } from "./native-messages.ts";
+import { indexBook, type BookIndex, type BookPack, type BookStore } from "./book.ts";
+import { bookPracticeDoctrine, bookPracticeSeed, bookSeed, newCourseBook, scopeLeaves, type CourseBook, type ProofMode } from "./book-course.ts";
+import { BOOK_HANDOFF_TEXT, COURSE_CONTINUATION_HANDOFF_TEXT } from "./contracts/chat.ts";
 import {
 	attachmentPaths, courseNodeViews, courseSeed, emptyCourse, isCourseId, reconstructedHandoff, upsertSitting, withMap,
 	type CourseNodeFacts, type CourseNodeView, type CourseRecord, type CourseSitting, type CourseSource, type CourseStore,
@@ -22,6 +25,8 @@ export interface CoursePorts {
 	mathStore?: MathStore;
 	weights?: () => FsrsWeights | undefined;
 	now?: () => number;
+	/** Book packs (docs/book-courses-plan.md): present = book courses work. */
+	bookStore?: BookStore;
 }
 
 const iso = (ports: CoursePorts) => new Date((ports.now ?? Date.now)()).toISOString();
@@ -109,15 +114,116 @@ export function courseViews(ports: CoursePorts, course: CourseRecord, options: {
 	return courseNodeViews(course, courseFacts(ports, course, options));
 }
 
+/** What a sitting's prompt needs to know about a book course. */
+export interface BookSeedInfo { proofMode: ProofMode; spoilers: "guard" | "off"; started: boolean }
+
 /** The seed for a sitting's system prompt, or null when the chat is in no course. */
-export function seedForChat(ports: CoursePorts, chatId: string): { seed: string; continuation: boolean } | null {
+export function seedForChat(ports: CoursePorts, chatId: string): { seed: string; continuation: boolean; book?: BookSeedInfo } | null {
 	const course = courseOfChat(ports, chatId);
 	if (!course) return null;
 	const titles = new Map(ports.chatStore.listChats().map((c) => [c.id, c.title]));
 	const views = courseViews(ports, course, { excludeChatId: chatId });
 	const index = course.sittings.findIndex((s) => s.chatId === chatId);
 	const continuation = course.sittings.filter((s, i) => s.chatId !== chatId && (index < 0 || i < index)).length > 0;
-	return { seed: courseSeed({ course, chatId, views, sittingTitle: (id) => titles.get(id) ?? id }), continuation };
+	const opened = course.book ? openCourseBook(ports, course) : null;
+	if (course.book && opened) {
+		const taught = taughtInCourse(ports, course, { excludeChatId: chatId });
+		const bookPart = bookSeed({ pack: opened.pack, index: opened.index, book: course.book, states: new Map(views.map((v) => [v.id, v.state])), taughtHere: taught });
+		const detours = views.filter((v) => course.map.nodes.find((n) => n.id === v.id)?.origin !== "book");
+		const seed = courseSeed({ course, chatId, views: detours, sittingTitle: (id) => titles.get(id) ?? id, bookPart });
+		return { seed, continuation, book: { proofMode: course.book.proofMode, spoilers: course.book.spoilers, started: !!course.book.start || taught.size > 0 } };
+	}
+	const seed = courseSeed({ course, chatId, views, sittingTitle: (id) => titles.get(id) ?? id });
+	return course.book
+		? { seed: `${seed}\n\n(This is a book course, but its book \`${course.book.bookId}\` is not installed: teach from the course map and say so.)`, continuation }
+		: { seed, continuation };
+}
+
+// ─── Book courses (docs/book-courses-plan.md) ────────────────────────────────
+
+const indexes = new WeakMap<BookPack, BookIndex>();
+/** The pack's item index, memoized per loaded pack (the store re-reads a pack only when a file changed). */
+export function bookIndexOf(pack: BookPack): BookIndex {
+	let index = indexes.get(pack);
+	if (!index) { index = indexBook(pack); indexes.set(pack, index); }
+	return index;
+}
+
+export function openCourseBook(ports: Pick<CoursePorts, "bookStore">, course: CourseRecord): { book: CourseBook; pack: BookPack; index: BookIndex } | null {
+	if (!course.book || !ports.bookStore) return null;
+	const pack = ports.bookStore.get(course.book.bookId);
+	return pack ? { book: course.book, pack, index: bookIndexOf(pack) } : null;
+}
+
+/** Concepts with an attempt in one of the course's own sittings (the book position counts these, not evidence from elsewhere). */
+export function taughtInCourse(ports: CoursePorts, course: CourseRecord, options: { excludeChatId?: string } = {}): Set<string> {
+	if (!ports.mathStore) return new Set();
+	const sittings = new Set(course.sittings.map((s) => s.chatId).filter((id) => id !== options.excludeChatId));
+	return new Set(ports.mathStore.attempts().filter((a) => sittings.has(a.chatId) && !a.implicit && a.outcome !== "learner_override").map((a) => a.conceptId));
+}
+
+/** The probe→teach wake for a course sitting: book courses slice the book; continuations keep the map. Undefined: the default wake. */
+export function handoffTextFor(ports: Pick<CoursePorts, "chatStore" | "courseStore">, chatId: string): string | undefined {
+	const course = courseOfChat(ports, chatId);
+	if (!course) return undefined;
+	if (course.book) return BOOK_HANDOFF_TEXT;
+	const index = course.sittings.findIndex((s) => s.chatId === chatId);
+	return course.sittings.some((s, i) => s.chatId !== chatId && (index < 0 || i < index)) ? COURSE_CONTINUATION_HANDOFF_TEXT : undefined;
+}
+
+/** A new book course with no sittings yet (§1): the first sitting joins it with joinCourse. */
+export function createBookCourse(ports: CoursePorts, input: { bookId: string; title?: string; from?: string; to?: string; proofMode?: ProofMode }): CourseRecord | { error: string } {
+	const pack = ports.bookStore?.get(input.bookId);
+	if (!pack) return { error: `No installed book "${input.bookId}".` };
+	const book = newCourseBook(pack, input);
+	if ("error" in book) return book;
+	const course: CourseRecord = { ...emptyCourse({ title: input.title?.trim() || pack.manifest.title, nowIso: iso(ports) }), book };
+	ports.courseStore.save(course);
+	return course;
+}
+
+/** A new chat becomes a course's sitting without continuing an earlier chat (a course with no sittings yet, started from its page). */
+export function joinCourse(ports: CoursePorts, newChatId: string, courseId: string): CourseRecord | null {
+	const course = ports.courseStore.get(courseId);
+	const chat = ports.chatStore.getChat(newChatId);
+	if (!course || !chat) return null;
+	const next = upsertSitting(course, sittingFromChat(chat), iso(ports));
+	ports.courseStore.save(next);
+	linkChat(ports, newChatId, next.id);
+	if (next.map.nodes.length && !chat.tree) ports.chatStore.saveTree(newChatId, { ...next.map, version: 1 });
+	return next;
+}
+
+/** Check a book practice request (§6): the course is a book course and the sections are leaves in its scope. */
+export function bookPracticeProblems(ports: CoursePorts, input: { courseId: string; sections: readonly string[] }): string | null {
+	const course = ports.courseStore.get(input.courseId);
+	if (!course?.book) return `No book course "${input.courseId}".`;
+	const opened = openCourseBook(ports, course);
+	if (!opened) return `The book ${course.book.bookId} is not installed.`;
+	if (!input.sections.length) return "Name at least one section.";
+	const inScope = new Set(scopeLeaves(opened.pack.manifest.toc, course.book.scope).map((l) => l.id));
+	const bad = input.sections.filter((s) => !inScope.has(s));
+	if (bad.length) return `Not sections in this course's scope: ${bad.join(", ")}.`;
+	return null;
+}
+
+/** A book practice session's seed and doctrine, or null when the chat is not one. */
+export function bookPracticeFor(ports: CoursePorts, chatId: string): { seed: string; doctrine: string } | null {
+	const practice = ports.chatStore.getChat(chatId)?.settings?.bookPractice;
+	if (!practice) return null;
+	const course = ports.courseStore.get(practice.courseId);
+	const opened = course ? openCourseBook(ports, course) : null;
+	if (!course?.book || !opened) return null;
+	return {
+		seed: bookPracticeSeed({ pack: opened.pack, index: opened.index, book: course.book, sections: practice.sections }),
+		doctrine: bookPracticeDoctrine({ hasSolutions: Boolean(opened.pack.solutions?.size) }),
+	};
+}
+
+export function saveCourseBook(ports: CoursePorts, course: CourseRecord, book: CourseBook): CourseRecord {
+	const next = { ...course, book, updatedAt: iso(ports) };
+	ports.courseStore.save(next);
+	return next;
 }
 
 /**

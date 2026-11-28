@@ -6,9 +6,10 @@
  */
 import type { ChatRecord } from "../core/contracts.ts";
 import {
-	courseOfChat, courseViews, ensureCourseForChat, startCourseSitting, syncSitting, ungroupChat, saveDigest, sittingFromChat, sourceFromChat,
+	courseOfChat, courseViews, createBookCourse, ensureCourseForChat, joinCourse, openCourseBook, startCourseSitting, syncSitting, taughtInCourse, ungroupChat, saveDigest, sittingFromChat, sourceFromChat,
 	type CoursePorts,
 } from "../core/course-ops.ts";
+import { bookPosition, bookSpine, exerciseCounts, itemLabel, scopeLeaves, type CourseBook, type ProofMode } from "../core/book-course.ts";
 import {
 	courseProgress, emptyCourse, mapFromMatches, matchTableProblems, proposeNodeMatches, reconstructedHandoff, upsertSitting,
 	type CourseNodeView, type CourseRecord, type NodeMatchRow,
@@ -22,7 +23,67 @@ export function coursePorts(): CoursePorts {
 		courseStore: stores.courseStore,
 		mathStore: stores.mathStore,
 		weights: () => stores.fsrsWeightsStore.read(),
+		bookStore: stores.bookStore,
 	};
+}
+
+/** A book course's book, for the course page (docs/book-courses-plan.md §7). */
+export interface CourseBookView {
+	bookId: string;
+	title: string;
+	installed: boolean;
+	scope: CourseBook["scope"];
+	start?: string;
+	proofMode: ProofMode;
+	skip: string[];
+	next?: string;
+	spine: Array<{ itemId: string; label: string; sectionId: string; page?: number; conceptId?: string; state: CourseNodeView["state"]; skipped: boolean; beforeStart: boolean }>;
+	/** Leaf sections in scope, with their exercise counts (§6). */
+	sections: Array<{ id: string; title: string; exercises: ReturnType<typeof exerciseCounts> }>;
+	/** Book practice sessions of this course, newest first. */
+	practice: Array<{ chatId: string; title: string; sections: string[]; createdAt: string }>;
+}
+
+function bookViewOf(course: CourseRecord, nodes: readonly CourseNodeView[]): CourseBookView | undefined {
+	if (!course.book) return undefined;
+	const ports = coursePorts();
+	const opened = openCourseBook(ports, course);
+	const base = { bookId: course.book.bookId, scope: course.book.scope, ...(course.book.start ? { start: course.book.start } : {}), proofMode: course.book.proofMode, skip: course.book.skip };
+	const practice = stores.chatStore.listChats()
+		.filter((c) => c.settings?.bookPractice?.courseId === course.id)
+		.map((c) => ({ chatId: c.id, title: c.title, sections: c.settings!.bookPractice!.sections, createdAt: c.createdAt }))
+		.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+	if (!opened) return { ...base, title: course.book.bookId, installed: false, spine: [], sections: [], practice };
+	const states = new Map(nodes.map((n) => [n.id, n.state]));
+	const spine = bookSpine(opened.pack, opened.index, course.book);
+	const next = bookPosition(spine, taughtInCourse(ports, course)).next;
+	return {
+		...base,
+		title: opened.pack.manifest.title,
+		installed: true,
+		...(next ? { next: next.item.id } : {}),
+		sections: scopeLeaves(opened.pack.manifest.toc, course.book.scope).map((leaf) => ({ id: leaf.id, title: leaf.title, exercises: exerciseCounts(opened.index, course.book!, leaf.id) })),
+		practice,
+		spine: spine.map((s) => ({
+			itemId: s.item.id, label: itemLabel(s.item), sectionId: s.item.sectionId, ...(s.item.page !== undefined ? { page: s.item.page } : {}),
+			...(s.binding ? { conceptId: s.binding.conceptId } : {}),
+			state: (s.binding ? states.get(s.binding.conceptId) : undefined) ?? "later", skipped: s.skipped, beforeStart: s.beforeStart,
+		})),
+	};
+}
+
+export function listBooks() {
+	return stores.bookStore.list();
+}
+
+/** "New course from a book" (§1): the course has no sittings until the first one is started from its page. */
+export function newBookCourse(input: { bookId: string; title?: string; from?: string; to?: string; proofMode?: ProofMode }): CourseRecord | { error: string } {
+	return createBookCourse(coursePorts(), input);
+}
+
+/** A new chat joins a course directly (its first sitting, or any sitting started from the course page with no earlier chat). */
+export function joinCourseSitting(newChatId: string, courseId: string): CourseRecord | null {
+	return joinCourse(coursePorts(), newChatId, courseId);
 }
 
 export interface CourseSittingView {
@@ -42,6 +103,7 @@ export interface CourseView {
 	nodes: CourseNodeView[];
 	progress: { done: number; total: number };
 	sittings: CourseSittingView[];
+	book?: CourseBookView;
 }
 
 export function readCourseView(courseId: string): CourseView | null {
@@ -54,6 +116,7 @@ export function readCourseView(courseId: string): CourseView | null {
 		nodes,
 		progress: courseProgress(nodes),
 		sittings: course.sittings.map((s) => ({ ...s, title: titles.get(s.chatId) ?? s.chatId })),
+		...(course.book ? { book: bookViewOf(course, nodes)! } : {}),
 	};
 }
 

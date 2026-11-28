@@ -28,6 +28,7 @@ import { activeProblemOf } from "../../core/native-messages.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
 import { concludeResult, invalidInputResult, problemResult } from "../tool-execute.ts";
 import { healEncodedArguments, healToolRecord } from "./heal.ts";
+import { BOOK_PRACTICE_TOOL_NAMES, bookContextOf, bookTools, type BookToolContext } from "./book.ts";
 
 
 /** The record-reading context the gates need (the plan-tools idiom). */
@@ -45,6 +46,8 @@ export interface PracticeToolContext {
 	 *  Each absent context (tests) = absent from the registry. */
 	graph?: GraphToolContext;
 	jobs?: JobToolContext;
+	/** A book practice session (book-courses-plan.md §6): the book tools for its course. */
+	book?: BookToolContext;
 }
 
 /** TURN-SCOPED GATE STATE (the BKT incident, 2026-10-05): the gates used
@@ -215,5 +218,6 @@ export function practiceTools(ctx: PracticeToolContext, gate: PracticeGate = cre
 		...(jobs?.research ? { research: jobs.research } : {}),
 		...(jobs ? { pdf: jobs.pdf! } : {}),
 		...(ctx.graph ? proberGraphTools(ctx.graph) : {}),
+		...(ctx.book && bookContextOf(ctx.book) ? bookTools(ctx.book, { only: BOOK_PRACTICE_TOOL_NAMES }) : {}),
 	});
 }
