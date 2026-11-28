@@ -48,6 +48,8 @@ const PRIVATE_USE = /[\uE000-\uF8FF]/g;
 // Arabic presentation forms and Latin ligatures only: full-text NFKC would also flatten x² to x2.
 const COMPAT = /[\uFB00-\uFB06\uFB50-\uFDFF\uFE70-\uFEFF]+/g;
 const MAX_HEADING_CHARS = 150;
+/** Characters at a page's top size that make it running text, not a title (a long slide title is under this). */
+const BODY_AT_TOP_CHARS = 400;
 
 // Control bytes (NUL from emoji and stretchy math glyphs) carry no text; tab and newline are whitespace already.
 const CONTROL = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
@@ -282,8 +284,12 @@ export async function documentToMarkdown(doc: PDFDocumentProxy, pageNumbers?: re
 		// Judge the body below the page's largest size (often its title), falling
 		// back to the page's dominant size for uniform text. Never depend on which
 		// other pages were requested: that would change title order and search lines.
+		// A page with no title (a book's continuing text) has its body at the top size: judged below
+		// it, footnotes and sub/superscripts would become the body and every text line a heading.
 		const top = Math.max(...p.lines.map(roundSize));
-		const body = bodySize(p.lines.filter((l) => roundSize(l) < top)) || bodySize(p.lines);
+		const atTop = p.lines.reduce((n, l) => (!l.rotated && Math.round(l.size) === Math.round(top) ? n + l.text.length : n), 0);
+		const below = bodySize(p.lines.filter((l) => roundSize(l) < top));
+		const body = atTop >= BODY_AT_TOP_CHARS ? bodySize(p.lines) : below || bodySize(p.lines);
 		out.push({ kind: "text", number, markdown: toMarkdown(toBlocks(titleFirst(p.lines, body), body)) });
 	}
 	signal?.throwIfAborted();

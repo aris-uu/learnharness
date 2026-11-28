@@ -34,6 +34,14 @@ const LONG_A = "The light reactions capture energy from sunlight and store it in
 const LONG_B = "ate steps, which the Calvin cycle then spends to fix carbon dioxide into sugars inside the cell";
 
 describe("pdf-markdown — structure", () => {
+	it("reads a book's continuing page, with no title, as body text and not headings", async () => {
+		// Body at the page's largest size, with smaller footnotes: judging the body below the top size made every line a heading.
+		const prose = Array.from({ length: 8 }, (_, i) => `Line ${i + 1} of a page that continues the previous section's argument in ordinary running prose.`);
+		const [page] = await convert(tinyPdf([{ runs: [...stack(prose, { y: 720 }), ...stack(["4 A footnote in smaller type.", "5 Another footnote."], { y: 100, size: 8, step: 9 })] }]));
+		assert.doesNotMatch(markdownOf(page), /^#/m);
+		assert.match(markdownOf(page), /^Line 1 of a page/m);
+	});
+
 	it("turns larger text into headings while preserving prose lines and hyphen breaks", async () => {
 		const [page] = await convert(tinyPdf([{
 			runs: [

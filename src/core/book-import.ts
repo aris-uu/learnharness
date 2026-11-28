@@ -25,6 +25,7 @@ const KIND_WORDS: Array<[RegExp, BookItemKind]> = [
 	[/^remarks?\b/i, "remark"],
 	[/^notation\b/i, "notation"],
 	[/^(algorithm|method)\b/i, "algorithm"],
+	[/^exercises?\b/i, "exercise"],
 ];
 const PREFIX: Record<BookItemKind, string> = {
 	definition: "def", axiom: "ax", theorem: "thm", lemma: "lem", proposition: "prop", corollary: "cor", technique: "tech", algorithm: "alg",
@@ -40,12 +41,14 @@ export interface ItemHead { number: string; kind?: BookItemKind; rest: string }
 /** "2.1.4 Theorem (name) …", "Theorem 2.1.4 …", or a bare "2.1.4 Name …" at the start of a line. */
 export function itemHead(line: string, sectionId: string): ItemHead | null {
 	const text = bare(line);
-	const numberFirst = /^(\d+\.\d+\.\d+[a-z]?)\.?\s+(.*)$/.exec(text);
+	const numberFirst = /^((?:\d+|[A-Z])\.\d+\.\d+[a-z]?)\.?\s+(.*)$/.exec(text);
 	if (numberFirst && numberFirst[1]!.startsWith(`${sectionId}.`)) {
 		const kind = kindOfWord(numberFirst[2]!);
 		return { number: numberFirst[1]!, ...(kind ? { kind } : {}), rest: numberFirst[2]! };
 	}
-	const wordFirst = /^([A-Za-z]+)\s+(\d+(?:\.\d+)+[a-z]?)\.?(?:\s+(.*))?$/.exec(text);
+	// The last part may be a roman numeral ("Exercise 1.2.iv").
+	// Appendix numbers may start with a letter ("Theorem E.2.2").
+	const wordFirst = /^([A-Za-z]+)\s+((?:\d+|[A-Z])(?:\.\d+)+[a-z]?|(?:\d+|[A-Z])(?:\.\d+)*\.[ivxlc]+)\.?(?:\s+(.*))?$/.exec(text);
 	if (wordFirst) {
 		const kind = kindOfWord(wordFirst[1]!);
 		if (kind && wordFirst[2]!.startsWith(`${sectionId}.`)) return { number: wordFirst[2]!, kind, rest: wordFirst[3] ?? "" };
@@ -58,6 +61,18 @@ const PROOF_END = /(q\.\s?e\.\s?d\.?|□|∎|■)\s*$/i;
 const EXERCISES = /^exercises\b/i;
 const EXERCISE_ITEM = /^(\d{1,3})\.\s+\S/;
 const DEFINITION_HINT = /\b(is (said to be|called|defined)|we (say|define|call)|is denoted)\b/i;
+
+/**
+ * A page's running head or foot by shape: no lower-case letters, with a page
+ * number at one end ("1.1. ABSTRACT AND CONCRETE CATEGORIES 3",
+ * "4 1. CATEGORIES, FUNCTORS"). Section-wise heads repeat on too few pages for
+ * runningLines to learn them. A leading "2.1" is a section number, not a page.
+ */
+export function looksLikeRunningHead(line: string): boolean {
+	const text = bare(line);
+	if (!text || /\p{Ll}/u.test(text) || !/\p{Lu}/u.test(text)) return false;
+	return /\s\d{1,4}$/.test(text) || /^\d{1,4}\s/.test(text);
+}
 
 /** Lines that repeat across many pages (running heads, footers), with digits ignored. */
 export function runningLines(pages: readonly SourcePage[]): Set<string> {
@@ -84,7 +99,8 @@ function headingMatches(line: string, entry: TocEntry): boolean {
 	const text = bare(line).toLowerCase().replace(/\s+/g, " ");
 	const words = entry.title.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 2).slice(0, 2);
 	if (!words.length) return false;
-	const hasId = new RegExp(`(^|\\s|section\\s)${entry.id.replace(/\./g, "\\.")}(\\s|$)`).test(text);
+	// "2.3 Title", "2.3. Title" or "Section 2.3 Title".
+	const hasId = new RegExp(`(^|\\s|section\\s)${entry.id.toLowerCase().replace(/\./g, "\\.")}\\.?(\\s|$)`).test(text);
 	return hasId && words.every((w) => text.includes(w));
 }
 
@@ -105,19 +121,27 @@ export function draftSection(input: { entry: TocEntry; next?: TocEntry; pages: r
 	const { entry, next } = input;
 	const notes: string[] = [];
 	const lines: Array<{ text: string; printed: number }> = [];
-	for (const page of input.pages) for (const text of page.markdown.split(/\r?\n/)) lines.push({ text, printed: page.printed });
-	let start = lines.findIndex((l) => headingMatches(l.text, entry));
+	const shaped = new Set<number>(); // indexes of running heads and feet found by shape
+	for (const page of input.pages) {
+		const at = lines.length;
+		for (const text of page.markdown.split(/\r?\n/)) lines.push({ text, printed: page.printed });
+		const filled = lines.slice(at).map((l, k) => ({ l, i: at + k })).filter(({ l }) => l.text.trim());
+		for (const { l, i } of [...filled.slice(0, 2), ...filled.slice(-1)]) if (looksLikeRunningHead(l.text)) shaped.add(i);
+	}
+	const isHeading = (i: number, e: TocEntry) => !shaped.has(i) && headingMatches(lines[i]!.text, e);
+	let start = lines.findIndex((_, i) => isHeading(i, entry));
 	if (start < 0) { notes.push(`heading of §${entry.id} not found: kept its pages from the top`); start = 0; }
-	let end = next ? lines.findIndex((l, i) => i > start && headingMatches(l.text, next)) : -1;
+	let end = next ? lines.findIndex((_, i) => i > start && isHeading(i, next)) : -1;
 	if (next && end < 0) {
 		// Without the next heading, stop at the section's own last page.
 		const last = entry.pages?.[1];
 		end = last !== undefined ? lines.findIndex((l) => l.printed > last) : -1;
 		notes.push(`heading of §${next.id} not found: cut at the end of page ${last ?? "?"}`);
 	}
-	const body = lines.slice(start, end < 0 ? undefined : end);
 	const norm = (l: string) => bare(l).replace(/\d+/g, "#").replace(/\s+/g, " ").toLowerCase();
-	const kept = body.filter((l, i) => i === 0 || !input.running.has(norm(l.text)));
+	const kept = lines
+		.slice(start, end < 0 ? undefined : end)
+		.filter((l, k) => k === 0 || (!shaped.has(start + k) && !input.running.has(norm(l.text))));
 	return { sectionId: entry.id, ...wrapItems(entry.id, kept), notes };
 }
 
@@ -136,6 +160,7 @@ export function wrapItems(sectionId: string, lines: ReadonlyArray<{ text: string
 	let open: Open | null = null;
 	let lastNumbered: Open | null = null;
 	let inExercises = false;
+	const numbers = new Set<string>();
 	let lastPage = -1;
 	const uniqueId = (base: string) => { let id = base, k = 2; while (used.has(id)) id = `${base}-${k++}`; used.add(id); return id; };
 	const pending: Array<{ open: Open; at: number }> = [];
@@ -156,7 +181,13 @@ export function wrapItems(sectionId: string, lines: ReadonlyArray<{ text: string
 		pending.length = 0;
 	};
 	for (const { text, printed } of lines) {
-		if (printed !== lastPage) { close(); out.push(`<!-- p. ${printed} -->`); lastPage = printed; }
+		if (printed !== lastPage) {
+			// An item runs on across a page break: the marker goes inside it.
+			const marker = `<!-- p. ${printed} -->`;
+			if (open) (open as Open).body.push(marker);
+			else out.push(marker);
+			lastPage = printed;
+		}
 		const plain = bare(text);
 		if (/^#{1,6}\s/.test(text) && !itemHead(text, sectionId)) {
 			close();
@@ -165,8 +196,11 @@ export function wrapItems(sectionId: string, lines: ReadonlyArray<{ text: string
 			continue;
 		}
 		if (!open && EXERCISES.test(plain)) { inExercises = true; out.push(text); continue; }
-		const head = itemHead(text, sectionId);
+		const found = itemHead(text, sectionId);
+		// A number already seen starting a line is a reference ("Lemma 4.2.2 shows"), not a head.
+		const head = found && !numbers.has(found.number) ? found : null;
 		if (head) {
+			numbers.add(head.number);
 			close();
 			const kind = head.kind ?? (DEFINITION_HINT.test(head.rest) ? "definition" : "remark");
 			open = { kind, id: uniqueId(`${PREFIX[kind]}:${head.number}`), number: head.number, page: printed, body: [text] };
@@ -183,7 +217,11 @@ export function wrapItems(sectionId: string, lines: ReadonlyArray<{ text: string
 				lastNumbered.kind = "theorem";
 				lastNumbered.id = uniqueId(`thm:${lastNumbered.number}`);
 			}
-			const of: string | undefined = target && target.kind !== "example" && target.kind !== "remark" ? target.id : undefined;
+			// "Proof of Lemma 1.2.3." names its item; it may not be the last one.
+			const named = /^proof of ([A-Za-z]+) ((?:\d+|[A-Z])(?:\.\d+)+[a-z]?)/i.exec(plain);
+			const namedKind = named ? kindOfWord(named[1]!) : undefined;
+			const namedId = named && namedKind ? `${PREFIX[namedKind]}:${named[2]}` : undefined;
+			const of: string | undefined = namedId && used.has(namedId) ? namedId : target && target.kind !== "example" && target.kind !== "remark" ? target.id : undefined;
 			if (of) {
 				open = { kind: "proof", id: uniqueId(`proof:${of.replace(/^[a-z-]+:/, "")}`), of, page: printed, body: [text] };
 				if (PROOF_END.test(plain) && plain.length > 12) close();

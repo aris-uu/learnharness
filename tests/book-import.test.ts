@@ -4,8 +4,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addUses, draftSection, itemHead, runningLines, wrapItems, type SourcePage } from "../src/core/book-import.ts";
-import { parseSection } from "../src/core/book.ts";
+import { addUses, draftSection, itemHead, looksLikeRunningHead, runningLines, wrapItems, type SourcePage } from "../src/core/book-import.ts";
+import { parseSection, validateBook } from "../src/core/book.ts";
 
 const lines = (printed: number, text: string) => text.split("\n").map((t) => ({ text: t, printed }));
 
@@ -55,4 +55,40 @@ test("draftSection: cut from the section's heading to the next one; running head
 	assert.ok(draft.markdown.includes("Intro text.") && draft.markdown.includes("Last words."));
 	assert.ok(!draft.markdown.includes("tail of the previous") && !draft.markdown.includes("Not ours.") && !draft.markdown.includes("CHAPTER 2 WIDGETS"));
 	assert.equal(draft.counts.definition, 1);
+});
+
+test("itemHead: roman-numeral exercises and appendix numbers", () => {
+	assert.deepEqual(itemHead("### Exercise 1.2.iv. Show that the inclusion", "1.2"), { number: "1.2.iv", kind: "exercise", rest: "Show that the inclusion" });
+	assert.deepEqual(itemHead("Theorem E.2.2 (Mac Lane). Any diagram", "E.2"), { number: "E.2.2", kind: "theorem", rest: "(Mac Lane). Any diagram" });
+});
+
+test("looksLikeRunningHead: capitals with a page number at one end, not a section heading", () => {
+	assert.ok(looksLikeRunningHead("1.1. ABSTRACT AND CONCRETE CATEGORIES 3"));
+	assert.ok(looksLikeRunningHead("4 1. CATEGORIES, FUNCTORS, NATURAL TRANSFORMATIONS"));
+	assert.ok(!looksLikeRunningHead("1.1. Abstract and concrete categories"));
+	assert.ok(!looksLikeRunningHead("2.1 THE ALGEBRAIC PROPERTIES"));
+});
+
+test("wrapItems: an item runs on across a page break; a repeated number is a reference; Proof of names its item", () => {
+	const text = [
+		...lines(3, ["Lemma 1.2.1. Widgets compose.", "Proposition 1.2.2. Gadgets exist,"].join("\n")),
+		...lines(4, ["and every gadget is a widget.", "Lemma 1.2.1 shows that gadgets compose too.", "Proof of Lemma 1.2.1. Compose them. □", "Exercises.", "Exercise 1.2.i. Prove it.", "Exercise 1.2.ii. Prove it again."].join("\n")),
+	];
+	const { markdown } = wrapItems("1.2", text);
+	const parsed = parseSection("1.2", markdown);
+	assert.deepEqual(parsed.problems, []);
+	assert.deepEqual(parsed.items.map((i) => i.id), ["lem:1.2.1", "prop:1.2.2", "proof:1.2.1", "exr:1.2.i", "exr:1.2.ii"]);
+	assert.match(parsed.items.find((i) => i.id === "prop:1.2.2")!.text, /and every gadget is a widget\.[\s\S]*gadgets compose too/);
+	assert.equal(parsed.items.find((i) => i.kind === "proof")!.of, "lem:1.2.1");
+});
+
+test("draftSection: headings printed with a period after the number; per-section running heads dropped", () => {
+	const pages: SourcePage[] = [
+		{ pdf: 23, printed: 3, markdown: ["1.1. ABSTRACT AND CONCRETE CATEGORIES 3", "end of the chapter intro", "1.1. Abstract and concrete categories", "Our text."].join("\n") },
+		{ pdf: 24, printed: 4, markdown: ["4 1. CATEGORIES, FUNCTORS, NATURAL TRANSFORMATIONS", "More of our text.", "1.2. Duality", "Not ours."].join("\n") },
+	];
+	const draft = draftSection({ entry: { id: "1.1", title: "Abstract and concrete categories", pages: [3, 4] }, next: { id: "1.2", title: "Duality" }, pages, running: new Set() });
+	assert.deepEqual(draft.notes, []);
+	assert.ok(draft.markdown.includes("Our text.") && draft.markdown.includes("More of our text."));
+	assert.ok(!/chapter intro|Not ours|CATEGORIES 3|NATURAL TRANSFORMATIONS/.test(draft.markdown));
 });

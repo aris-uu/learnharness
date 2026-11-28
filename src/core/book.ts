@@ -340,11 +340,18 @@ export function latexSpans(text: string): Array<{ tex: string; display: boolean 
 	return spans;
 }
 
-const REFERENCE = /\b(Theorem|Lemma|Proposition|Corollary|Definition|Example|Exercise)\s+(\d+(?:\.\d+)*[a-z]?)/g;
+// A number is digits (or an appendix letter, "E.2.1") with an optional roman last part ("1.2.iv").
+const REFERENCE = /\b(Theorem|Lemma|Proposition|Corollary|Definition|Example|Exercise)\s+((?:\d+(?:\.\d+)*|[A-Z](?:\.\d+)+)(?:[a-z]|\.[ivxlc]+)?)\b/g;
+const ROMAN: Record<string, number> = { i: 1, v: 5, x: 10, l: 50, c: 100 };
+const romanValue = (r: string) => [...r].reduce((sum, ch, k) => (ROMAN[ch]! < (ROMAN[r[k + 1] ?? ""] ?? 0) ? sum - ROMAN[ch]! : sum + ROMAN[ch]!), 0);
 /** The dotted number in a printed label: "1.1.1 Definition", "Theorem 2.3.4" → "1.1.1", "2.3.4". */
-export const printedNumber = (label: string | undefined) => /\d+(?:\.\d+)+[a-z]?/.exec(label ?? "")?.[0] ?? /\d+[a-z]?/.exec(label ?? "")?.[0];
+export const printedNumber = (label: string | undefined) =>
+	/(?:\b[A-Z]|\d+)(?:\.\d+)*\.[ivxlc]+\b|\b[A-Z](?:\.\d+)+[a-z]?|\d+(?:\.\d+)+[a-z]?/.exec(label ?? "")?.[0] ?? /\d+[a-z]?/.exec(label ?? "")?.[0];
 const trailingNumber = (number: string | undefined) => {
-	const m = /(\d+)(?!.*\d)/.exec(printedNumber(number) ?? "");
+	const printed = printedNumber(number) ?? "";
+	const roman = /(?:^|\.)([ivxlc]+)$/.exec(printed);
+	if (roman) return romanValue(roman[1]!);
+	const m = /(\d+)(?!.*\d)/.exec(printed);
 	return m ? Number(m[1]) : null;
 };
 
@@ -385,7 +392,7 @@ export function validateBook(
 	// printed number ("9", as exercises are printed), that number under its section ("2.3.9").
 	const numbers = new Set(index.items.flatMap((i) => {
 		const printed = printedNumber(i.number);
-		const fromId = /^[a-z-]+:(\d+(?:\.\d+)*[a-z]?)(?:-\d+)?$/.exec(i.id)?.[1];
+		const fromId = /^[a-z-]+:((?:\d+|[A-Z])(?:\.\d+)*(?:[a-z]|\.[ivxlc]+)?)(?:-\d+)?$/.exec(i.id)?.[1];
 		const underSection = printed && !printed.includes(".") ? `${i.sectionId}.${printed}` : undefined;
 		return [printed, fromId, underSection].filter(Boolean) as string[];
 	}));
