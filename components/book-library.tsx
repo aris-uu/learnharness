@@ -10,6 +10,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import { HostMarkdown } from "@/components/host-markdown";
+import { BookMathMacros } from "@/components/math-macros";
 import { BookPageViewer, itemHeading, type BookItemPayload } from "@/components/book-block";
 import { cn } from "@/lib/utils";
 
@@ -161,7 +162,7 @@ function SectionReview({ view, section, onMark }: { view: LibraryView; section: 
 								{item.checked && <CheckIcon className="size-3" aria-hidden />}{item.checked ? "Checked" : "Mark checked"}
 							</button>
 						</div>
-						<div className="mt-1 text-sm"><HostMarkdown text={item.text} /></div>
+						<div className="mt-1 text-sm"><BookMathMacros bookId={view.id}><HostMarkdown text={item.text} /></BookMathMacros></div>
 					</div>
 				))}
 			</div>

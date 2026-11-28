@@ -76,6 +76,16 @@ export function listBooks() {
 	return stores.bookStore.list();
 }
 
+/** Each installed book's KaTeX macros (notation.json), for rendering its text and a tutor that writes `\Set`. */
+export function installedBookMacros(): Record<string, Record<string, string>> {
+	const out: Record<string, Record<string, string>> = {};
+	for (const { id } of stores.bookStore.list()) {
+		const macros = stores.bookStore.get(id)?.notation.macros;
+		if (macros && Object.keys(macros).length) out[id] = macros;
+	}
+	return out;
+}
+
 /** "New course from a book" (§1): the course has no sittings until the first one is started from its page. */
 export function newBookCourse(input: { bookId: string; title?: string; from?: string; to?: string; proofMode?: ProofMode }): CourseRecord | { error: string } {
 	return createBookCourse(coursePorts(), input);

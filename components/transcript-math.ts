@@ -3,7 +3,7 @@ import type { Element, Root } from "hast";
 import type { Plugin, Transformer } from "unified";
 
 const math = createMathPlugin({ singleDollarTextMath: true });
-type KatexOptions = { output?: "html"; errorColor?: string };
+type KatexOptions = { output?: "html"; errorColor?: string; macros?: Record<string, string> };
 type File = Parameters<Transformer<Root>>[1];
 type RenderKatex = (this: ThisParameterType<Plugin>, options: KatexOptions) => (tree: Root, file: File) => void;
 // @streamdown/math supplies a [rehype-katex, options] tuple. Keep its
@@ -15,9 +15,14 @@ function hasClass(node: Element, name: string): boolean {
 	return Array.isArray(classes) && classes.includes(name);
 }
 
-const htmlWithSource: Plugin<[], Root> = function () {
-	const render = renderKatex.call(this, { ...options, output: "html" });
+/** `macros`: a book's notation.json definitions, passed as the plugin's options:
+ * Streamdown caches processors by plugin name plus serialized options, so a
+ * macro set held in a closure would share another set's processor. KaTeX's
+ * \def and \gdef write into the object it is given: each render gets a copy. */
+const htmlWithSource: Plugin<[{ macros?: Readonly<Record<string, string>> }?], Root> = function (settings) {
+	const plugin = this;
 	return (tree, file) => {
+		const render = renderKatex.call(plugin, { ...options, output: "html", ...(settings?.macros ? { macros: { ...settings.macros } } : {}) });
 		const sources: { parent: Root | Element; index: number; tex: string }[] = [];
 		const collect = (parent: Root | Element) => {
 			parent.children.forEach((node, index) => {
@@ -49,3 +54,15 @@ const htmlWithSource: Plugin<[], Root> = function () {
 };
 
 export const transcriptMath = { ...math, rehypePlugin: htmlWithSource };
+
+// One config per macro set, so Streamdown's memoized plugin identity holds.
+const withMacros = new Map<string, typeof transcriptMath>();
+/** The math plugin with these KaTeX macros (the plain plugin when there are none). */
+export function transcriptMathWith(macros: Readonly<Record<string, string>>): typeof transcriptMath {
+	const sorted = Object.fromEntries(Object.entries(macros).sort(([a], [b]) => (a < b ? -1 : 1)));
+	const key = JSON.stringify(sorted);
+	if (key === "{}") return transcriptMath;
+	let plugin = withMacros.get(key);
+	if (!plugin) withMacros.set(key, (plugin = { ...math, rehypePlugin: [htmlWithSource, { macros: sorted }] } as unknown as typeof transcriptMath));
+	return plugin;
+}

@@ -2,7 +2,8 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { Streamdown, type ExtraProps, type PluginConfig } from "streamdown";
-import { streamdownPlugins } from "@/components/ai-elements/message";
+import { streamdownPlugins, streamdownPluginsWith } from "@/components/ai-elements/message";
+import { useMathMacros } from "@/components/math-macros";
 import { MarkdownStrong } from "@/components/md-blocks";
 import { repairMathForDisplay, transformMathDelimiters } from "@/src/core";
 
@@ -106,6 +107,7 @@ export function QuestionPreview({ children }: { children: string }) {
 function MeasuredQuestionPreview({ source }: { source: string }) {
 	const slotRef = useRef<HTMLSpanElement>(null);
 	const [fit, setFit] = useState({ cutBeforeMath: Infinity, ready: false, truncated: false });
+	const macros = useMathMacros();
 	const previewPlugins = useMemo(() => ({
 		cjk: {
 			...streamdownPlugins.cjk!,
@@ -115,8 +117,8 @@ function MeasuredQuestionPreview({ source }: { source: string }) {
 				cutBeforeMath: Number.isFinite(fit.cutBeforeMath) ? fit.cutBeforeMath : null,
 			}]],
 		},
-		math: streamdownPlugins.math,
-	} satisfies PluginConfig), [fit.cutBeforeMath]);
+		math: streamdownPluginsWith(macros).math,
+	} satisfies PluginConfig), [fit.cutBeforeMath, macros]);
 
 	useLayoutEffect(() => {
 		if (fit.ready || !slotRef.current) return;

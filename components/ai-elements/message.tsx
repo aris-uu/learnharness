@@ -1,6 +1,7 @@
 "use client";
 
-import { transcriptMath } from "@/components/transcript-math";
+import { transcriptMath, transcriptMathWith } from "@/components/transcript-math";
+import { useMathMacros, type MathMacros } from "@/components/math-macros";
 import { Button } from "@/components/ui/button";
 import {
   ButtonGroup,
@@ -358,6 +359,17 @@ export const streamdownPlugins = {
   math: transcriptMath,
 } as unknown as PluginConfig;
 
+// Book macros (components/math-macros.tsx) change only the math plugin. One
+// config per macro set keeps Streamdown's memoized plugin identity stable.
+const pluginsByMath = new WeakMap<object, PluginConfig>();
+export function streamdownPluginsWith(macros: MathMacros): PluginConfig {
+  const math = transcriptMathWith(macros);
+  if (math === transcriptMath) return streamdownPlugins;
+  let plugins = pluginsByMath.get(math);
+  if (!plugins) pluginsByMath.set(math, (plugins = { ...streamdownPlugins, math } as unknown as PluginConfig));
+  return plugins;
+}
+
 // Remend's incomplete-HTML heuristic mistakes `<b` in `$a<b$` for a
 // partial tag and deletes the remaining source before math can tokenize.
 // Preserve that text (unfinished prose HTML may show literally); Streamdown's
@@ -386,6 +398,7 @@ export const streamdownRehypePlugins = [
 
 export const MessageResponse = memo(
   ({ className, children, ...props }: MessageResponseProps) => {
+    const plugins = streamdownPluginsWith(useMathMacros());
     // Legacy backslash delimiters are converted in a single linear scan;
     // native dollar math passes through to Streamdown unchanged. Incomplete
     // legacy spans are left for a later render when their closer arrives.
@@ -403,7 +416,7 @@ export const MessageResponse = memo(
           className
         )}
         components={mdComponents}
-        plugins={streamdownPlugins}
+        plugins={plugins}
         rehypePlugins={streamdownRehypePlugins}
         remend={streamdownRemend}
         {...props}

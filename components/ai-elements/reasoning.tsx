@@ -25,7 +25,8 @@ import {
 import { Streamdown } from "streamdown";
 
 import { transformMathDelimiters } from "@/src/core";
-import { streamdownPlugins, streamdownRehypePlugins, streamdownRemend } from "./message";
+import { streamdownPluginsWith, streamdownRehypePlugins, streamdownRemend } from "./message";
+import { useMathMacros } from "@/components/math-macros";
 import { mdComponents } from "@/components/md-blocks";
 import { Shimmer } from "./shimmer";
 
@@ -205,7 +206,9 @@ export type ReasoningContentProps = ComponentProps<
 // remark-breaks) — reasoning renders the same contract as message text.
 
 export const ReasoningContent = memo(
-  ({ className, children, ...props }: ReasoningContentProps) => (
+  ({ className, children, ...props }: ReasoningContentProps) => {
+    const macros = useMathMacros();
+    return (
     <CollapsibleContent
       className={cn(
         "mt-4 text-sm",
@@ -214,11 +217,12 @@ export const ReasoningContent = memo(
       )}
       {...props}
     >
-      <Streamdown components={mdComponents} plugins={streamdownPlugins} rehypePlugins={streamdownRehypePlugins} remend={streamdownRemend}>
+      <Streamdown components={mdComponents} plugins={streamdownPluginsWith(macros)} rehypePlugins={streamdownRehypePlugins} remend={streamdownRemend}>
         {transformMathDelimiters(children)}
       </Streamdown>
     </CollapsibleContent>
-  )
+    );
+  }
 );
 
 Reasoning.displayName = "Reasoning";

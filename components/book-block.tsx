@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import { BookOpenIcon, ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import { HostMarkdown } from "@/components/host-markdown";
+import { BookMathMacros } from "@/components/math-macros";
 import { cn } from "@/lib/utils";
 
 export interface BookItemPayload {
@@ -97,7 +98,7 @@ export function BookBlock({ bookId, itemId, nested = false }: { bookId: string; 
 				{!item.checked && <span className="rounded bg-warning/15 px-1.5 text-[11px] text-warning" title="Not yet checked against the PDF: may hold a transcription slip">unverified</span>}
 				<span className="ml-auto text-[11px] text-muted-foreground">{item.bookTitle}</span>
 			</figcaption>
-			<div className="text-[0.95em]"><HostMarkdown text={item.text} /></div>
+			<div className="text-[0.95em]"><BookMathMacros bookId={item.bookId}><HostMarkdown text={item.text} /></BookMathMacros></div>
 			{item.proofs.length > 0 && !nested && (
 				<div className="mt-1">
 					<button type="button" onClick={() => setProofOpen(!proofOpen)} className="text-xs text-muted-foreground hover:text-foreground" data-testid="book-block-proof-toggle">

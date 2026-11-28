@@ -9,7 +9,8 @@ import { ServerEventsProvider } from "@/components/server-events";
 import { AppearanceProvider } from "@/components/settings/appearance";
 import UpdateBanner from "@/components/update-banner";
 import { PluginsProvider } from "@/components/plugins";
-import { readThemeBoot } from "@/src/server";
+import { installedBookMacros, readThemeBoot } from "@/src/server";
+import { InstalledMathMacros } from "@/components/math-macros";
 
 // Chrome = JetBrains Mono, teaching prose = Source Sans 3, titles = CMU
 // Serif (the bundled lh-cmu @font-face in globals.css — no CDN).
@@ -43,7 +44,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 					<AppearanceProvider initialAppearance={appearance} initialTheme={theme}>
 						<SidebarProvider>
 							<ActivityProvider>
-								<AppShell>{children}</AppShell>
+								{/* Book macros (notation.json) for every KaTeX render. */}
+								<InstalledMathMacros byBook={installedBookMacros()}>
+									<AppShell>{children}</AppShell>
+								</InstalledMathMacros>
 							</ActivityProvider>
 						</SidebarProvider>
 					</AppearanceProvider>
