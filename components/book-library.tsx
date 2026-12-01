@@ -6,12 +6,12 @@
  * the PDF: every item of a section next to the page it starts on, with a
  * "checked" mark per item (review.json). Packs are imported with the CLI.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import Link from "next/link";
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import { HostMarkdown } from "@/components/host-markdown";
 import { BookMathMacros } from "@/components/math-macros";
-import { BookPageViewer, itemHeading, type BookItemPayload } from "@/components/book-block";
+import { BookPageViewer, invalidateBookItemCache, itemHeading, type BookItemPayload } from "@/components/book-block";
 import { cn } from "@/lib/utils";
 
 interface BookSummary { id: string; title: string; authors: string[]; sections: number }
@@ -36,11 +36,12 @@ export function BookLibrary({ books, initial }: { books: BookSummary[]; initial?
 	useEffect(() => {
 		if (!bookId) return;
 		let live = true;
+		setError(null);
 		setView(null);
 		fetch(`/api/books/${bookId}`).then((r) => r.json()).then((v: LibraryView & { error?: string }) => {
 			if (!live) return;
 			if (v.error) setError(v.error); else setView(v);
-		}).catch(() => setError("Could not load the book."));
+		}).catch(() => { if (live) setError("Could not load the book."); });
 		return () => { live = false; };
 	}, [bookId]);
 	if (!books.length) {
@@ -72,7 +73,7 @@ export function BookLibrary({ books, initial }: { books: BookSummary[]; initial?
 	);
 }
 
-function BookReview({ view, onChange }: { view: LibraryView; onChange: (v: LibraryView) => void }) {
+function BookReview({ view, onChange }: { view: LibraryView; onChange: Dispatch<SetStateAction<LibraryView | null>> }) {
 	const { stats } = view.report;
 	const [open, setOpen] = useState<string | null>(null);
 	const [showWarnings, setShowWarnings] = useState(false);
@@ -81,11 +82,12 @@ function BookReview({ view, onChange }: { view: LibraryView; onChange: (v: Libra
 	const mark = async (itemIds: string[], checked: boolean) => {
 		const res = await fetch(`/api/books/${view.id}/review`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ itemIds, checked }) });
 		if (!res.ok) return;
+		invalidateBookItemCache(view.id, itemIds);
 		const ids = new Set(itemIds);
-		onChange({
-			...view,
-			sections: view.sections.map((s) => ({ ...s, items: s.items.map((i) => (ids.has(i.itemId) ? { ...i, checked } : i)) })),
-		});
+		onChange((prev) => prev && prev.id === view.id ? {
+			...prev,
+			sections: prev.sections.map((s) => ({ ...s, items: s.items.map((i) => (ids.has(i.itemId) ? { ...i, checked } : i)) })),
+		} : prev);
 	};
 	return (
 		<section className="mt-6">

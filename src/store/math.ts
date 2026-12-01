@@ -34,58 +34,103 @@ function readLines<T>(file: string, guard: (v: unknown) => v is T & { id: string
 	catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
 	const seen = new Set<string>();
 	const out: T[] = [];
+	let skipped = 0;
 	for (const line of text.split("\n")) {
 		if (!line.trim()) continue;
 		let parsed: unknown;
-		try { parsed = JSON.parse(line); } catch { continue; }
-		if (!guard(parsed) || seen.has(parsed.id)) continue;
+		try { parsed = JSON.parse(line); } catch { skipped++; continue; }
+		if (!guard(parsed)) { skipped++; continue; }
+		if (seen.has(parsed.id)) continue;
 		seen.add(parsed.id);
 		out.push(parsed);
 	}
+	if (skipped > 0) console.warn(`[math-store] Skipped ${skipped} malformed line(s) in ${file}.`);
 	return out;
 }
 
 const jsonl = (rows: readonly unknown[]) => rows.map((r) => `${JSON.stringify(r)}\n`).join("");
 
+function statKey(file: string): string | null {
+	try {
+		const s = fs.statSync(file);
+		return `${s.mtimeMs}:${s.size}`;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw error;
+	}
+}
+
 export function createMathStore(dir: string): MathStore & { logMerge(entry: Record<string, unknown>): void; files: MathFiles } {
 	const files = mathFiles(dir);
+	let optionsCache: { key: string | null; value: MathOptions } | null = null;
+	let graphCache: { key: string | null; value: ConceptGraph } | null = null;
+	let attemptsCache: { key: string | null; value: Attempt[] } | null = null;
+	let unverifiedCache: { key: string | null; value: UnverifiedNote[] } | null = null;
+
 	const writeLines = (file: string, rows: readonly unknown[]) => {
 		fs.mkdirSync(dir, { recursive: true });
-		writeFileAtomicSync(file, jsonl(rows));
+		writeFileAtomicSync(file, jsonl(rows), { allowInPlaceFallback: true });
 	};
 	const graph = (): ConceptGraph => {
-		let text: string;
-		try { text = fs.readFileSync(files.concepts, "utf-8"); }
-		catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyConceptGraph(); throw error; }
+		const key = statKey(files.concepts);
+		if (graphCache && graphCache.key === key) return structuredClone(graphCache.value);
+		if (key === null) {
+			const empty = emptyConceptGraph();
+			graphCache = { key: null, value: empty };
+			return structuredClone(empty);
+		}
+		const text = fs.readFileSync(files.concepts, "utf-8");
 		const parsed: unknown = JSON.parse(text);
 		if (!isConceptGraph(parsed)) throw new Error(`${files.concepts} is not a valid concept graph (format 1). Restore it from a backup; refusing to start an empty one.`);
-		return parsed;
+		graphCache = { key, value: parsed };
+		return structuredClone(parsed);
 	};
-	const attempts = () => readLines<Attempt>(files.attempts, isAttempt);
-	const unverified = () => readLines<UnverifiedNote>(files.unverified, isUnverifiedNote);
+	const attempts = (): Attempt[] => {
+		const key = statKey(files.attempts);
+		if (attemptsCache && attemptsCache.key === key) return structuredClone(attemptsCache.value);
+		const rows = key === null ? [] : readLines<Attempt>(files.attempts, isAttempt);
+		attemptsCache = { key, value: rows };
+		return structuredClone(rows);
+	};
+	const unverified = (): UnverifiedNote[] => {
+		const key = statKey(files.unverified);
+		if (unverifiedCache && unverifiedCache.key === key) return structuredClone(unverifiedCache.value);
+		const rows = key === null ? [] : readLines<UnverifiedNote>(files.unverified, isUnverifiedNote);
+		unverifiedCache = { key, value: rows };
+		return structuredClone(rows);
+	};
 	return {
 		files,
 		options() {
+			const key = statKey(files.options);
+			if (optionsCache && optionsCache.key === key) return { ...optionsCache.value };
+			let value: MathOptions;
 			try {
-				const raw = JSON.parse(fs.readFileSync(files.options, "utf-8")) as Partial<MathOptions>;
-				return { ...DEFAULT_MATH_OPTIONS, ...(typeof raw.implicitCredit === "boolean" ? { implicitCredit: raw.implicitCredit } : {}) };
-			} catch { return { ...DEFAULT_MATH_OPTIONS }; }
+				const raw = key === null ? {} : JSON.parse(fs.readFileSync(files.options, "utf-8")) as Partial<MathOptions>;
+				value = { ...DEFAULT_MATH_OPTIONS, ...(typeof raw.implicitCredit === "boolean" ? { implicitCredit: raw.implicitCredit } : {}) };
+			} catch { value = { ...DEFAULT_MATH_OPTIONS }; }
+			optionsCache = { key, value };
+			return { ...value };
 		},
 		saveOptions(next) {
+			const normalized: MathOptions = { implicitCredit: next.implicitCredit === true };
 			fs.mkdirSync(dir, { recursive: true });
-			writeFileAtomicSync(files.options, JSON.stringify({ implicitCredit: next.implicitCredit === true }, null, "\t"));
+			writeFileAtomicSync(files.options, JSON.stringify(normalized, null, "\t"), { allowInPlaceFallback: true });
+			optionsCache = { key: statKey(files.options), value: normalized };
 		},
 		graph,
 		saveGraph(next) {
 			if (!isConceptGraph(next)) throw new Error(`Refusing to write an invalid concept graph to ${files.concepts}.`);
 			fs.mkdirSync(dir, { recursive: true });
-			writeFileAtomicSync(files.concepts, JSON.stringify(next, null, "\t"));
+			writeFileAtomicSync(files.concepts, JSON.stringify(next, null, "\t"), { allowInPlaceFallback: true });
+			graphCache = { key: statKey(files.concepts), value: structuredClone(next) };
 		},
 		attempts,
 		appendAttempt(attempt) {
 			if (!isAttempt(attempt)) throw new Error(`Refusing to log an invalid attempt (${(attempt as { id?: string }).id}).`);
 			fs.mkdirSync(dir, { recursive: true });
 			fs.appendFileSync(files.attempts, `${JSON.stringify(attempt)}\n`, "utf-8");
+			attemptsCache = null;
 		},
 		unverified,
 		rewriteConcept(from, into) {
@@ -105,18 +150,21 @@ export function createMathStore(dir: string): MathStore & { logMerge(entry: Reco
 				if (confusedWith !== undefined) next.confusedWith = confusedWith; else delete next.confusedWith;
 				return next;
 			});
-			if (touched) writeLines(files.attempts, rows);
+			if (touched) { writeLines(files.attempts, rows); attemptsCache = null; }
 			const notes = unverified();
-			if (notes.some((n) => n.conceptId === from)) writeLines(files.unverified, notes.map((n) => (n.conceptId === from ? { ...n, conceptId: into } : n)));
+			if (notes.some((n) => n.conceptId === from)) {
+				writeLines(files.unverified, notes.map((n) => (n.conceptId === from ? { ...n, conceptId: into } : n)));
+				unverifiedCache = null;
+			}
 			return changed;
 		},
 		removeChat(chatId, stillReferenced = new Set()) {
 			const rows = attempts();
 			const kept = rows.filter((a) => a.chatId !== chatId);
-			if (kept.length !== rows.length) writeLines(files.attempts, kept);
+			if (kept.length !== rows.length) { writeLines(files.attempts, kept); attemptsCache = null; }
 			const notes = unverified();
 			const keptNotes = notes.filter((n) => n.chatId !== chatId);
-			if (keptNotes.length !== notes.length) writeLines(files.unverified, keptNotes);
+			if (keptNotes.length !== notes.length) { writeLines(files.unverified, keptNotes); unverifiedCache = null; }
 			// Concepts that chat created and nothing else touches go too.
 			const g = graph();
 			const used = new Set<string>();
@@ -141,7 +189,9 @@ export function createMathStore(dir: string): MathStore & { logMerge(entry: Reco
 						}),
 				);
 				const edges = g.edges.filter((e) => !gone.has(e.from) && !gone.has(e.to));
-				writeFileAtomicSync(files.concepts, JSON.stringify({ ...g, concepts, edges }, null, "\t"));
+				const updated = { ...g, concepts, edges };
+				writeFileAtomicSync(files.concepts, JSON.stringify(updated, null, "\t"), { allowInPlaceFallback: true });
+				graphCache = { key: statKey(files.concepts), value: updated };
 			}
 			return rows.length - kept.length;
 		},

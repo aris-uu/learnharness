@@ -20,7 +20,7 @@
  * Design: docs/retention-mode-plan.md §3–§5, docs/global-concepts-plan.md.
  */
 import { MATH_DIMENSIONS, nodeStatus, type MathDimension, type MathEvidence, type MathNodeStatus } from "../math-evidence.ts";
-import { prerequisitesOf, type Attempt, type Concept, type ConceptGraph, type ConceptKind, type MathStore, type UnverifiedNote } from "../math-concepts.ts";
+import { type Attempt, type Concept, type ConceptGraph, type ConceptKind, type MathStore, type UnverifiedNote } from "../math-concepts.ts";
 import { daysTo90, dueAt, rateFsrs, retrievabilityAt, type FsrsRating, type FsrsState, type FsrsWeights, type TrainingReview } from "./fsrs.ts";
 
 /** Recall probability the schedule aims to keep each item above. Lower
@@ -85,9 +85,20 @@ const DAY_MS = 86_400_000;
  * lowers that first attempt one step: Easy → Good, Good → Hard.
  */
 export function capByFollowUps(events: readonly MemoryEvent[]): MemoryEvent[] {
+	// Track latest failed follow-up timestamp per (itemId, chatId) so lookup is O(1).
+	const maxFailedFollowup = new Map<string, number>();
+	for (const f of events) {
+		if (f.kind !== "followup" || !f.chatId || f.rating > 2) continue;
+		const at = ms(f.at);
+		if (!Number.isFinite(at)) continue;
+		const key = `${f.itemId}\0${f.chatId}`;
+		const prev = maxFailedFollowup.get(key);
+		if (prev === undefined || at > prev) maxFailedFollowup.set(key, at);
+	}
 	return events.map((event) => {
 		if (event.kind !== "review" || event.rating < 3 || !event.chatId) return event;
-		const slipped = events.some((f) => f.kind === "followup" && f.chatId === event.chatId && f.itemId === event.itemId && ms(f.at) >= ms(event.at) && f.rating <= 2);
+		const latestFail = maxFailedFollowup.get(`${event.itemId}\0${event.chatId}`);
+		const slipped = latestFail !== undefined && latestFail >= ms(event.at);
 		return slipped ? { ...event, rating: (event.rating - 1) as FsrsRating, cappedFrom: event.rating, cappedBy: "followup" } : event;
 	});
 }
@@ -137,9 +148,13 @@ export const depthMissingFor = (kind: ConceptKind, retained: readonly MathDimens
  * failed in that sitting (a pair still being confused cannot mature).
  */
 export function capByDepth(events: readonly MemoryEvent[], kind: ConceptKind, firstAttemptMs: number): MemoryEvent[] {
+	const failedContrast = new Set<string>();
+	for (const c of events) {
+		if (c.kind === "check" && c.check === "contrast" && c.chatId && c.rating <= 2) failedContrast.add(`${c.itemId}\0${c.chatId}`);
+	}
 	return events.map((event) => {
 		if (event.kind !== "review" || event.rating < 3) return event;
-		const contrastFailed = !!event.chatId && events.some((c) => c.itemId === event.itemId && c.kind === "check" && c.check === "contrast" && c.chatId === event.chatId && c.rating <= 2);
+		const contrastFailed = !!event.chatId && failedContrast.has(`${event.itemId}\0${event.chatId}`);
 		const missing = depthMissingFor(kind, retainedDims(events, firstAttemptMs, ms(event.at), event.chatId, event.itemId));
 		if (!contrastFailed && missing.length === 0) return event;
 		return { ...event, rating: 2 as FsrsRating, cappedFrom: event.cappedFrom ?? event.rating, cappedBy: contrastFailed ? "contrast" : "depth", depthFrom: event.rating };
@@ -290,6 +305,11 @@ export function conceptEvents(conceptId: string, attempts: readonly Attempt[], k
 function implicitEvents(graph: ConceptGraph, eventsBy: Map<string, MemoryEvent[]>, attemptedIn: Map<string, Set<string>>, options: MemoryOptions): Map<string, MemoryEvent[]> {
 	const out = new Map<string, MemoryEvent[]>();
 	const creditedIn = new Map<string, Set<string>>();
+	const prereqsByTo = new Map<string, string[]>();
+	for (const e of graph.edges) {
+		const list = prereqsByTo.get(e.to) ?? prereqsByTo.set(e.to, []).get(e.to)!;
+		if (!list.includes(e.from)) list.push(e.from);
+	}
 	const retention = options.retention ?? DEFAULT_DESIRED_RETENTION;
 	const all = [...eventsBy.values()].flat().filter((e) => e.kind === "seed" || e.kind === "review").sort((a, b) => ms(a.at) - ms(b.at));
 	const states = new Map<string, { state: FsrsState; last: FsrsRating }>();
@@ -303,7 +323,7 @@ function implicitEvents(graph: ConceptGraph, eventsBy: Map<string, MemoryEvent[]
 		apply(event.itemId, event.rating, at);
 		// Look past depth/contrast caps only (depthFrom), never a failed-followup cap (cappedBy === "followup").
 		if (event.kind !== "review" || (event.depthFrom ?? event.rating) < 3 || !event.dimension || event.dimension === "K") continue;
-		for (const pre of prerequisitesOf(graph, event.itemId)) {
+		for (const pre of prereqsByTo.get(event.itemId) ?? []) {
 			const s = states.get(pre);
 			if (!s || (event.chatId && (attemptedIn.get(pre)?.has(event.chatId) || creditedIn.get(pre)?.has(event.chatId)))) continue;
 			const due = dueAt(s.state, retention, s.last, 1, options.weights);

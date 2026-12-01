@@ -6,7 +6,7 @@
  */
 import type { ChatRecord } from "../core/contracts.ts";
 import {
-	courseOfChat, courseViews, createBookCourse, ensureCourseForChat, joinCourse, openCourseBook, startCourseSitting, syncSitting, taughtInCourse, ungroupChat, saveDigest, sittingFromChat, sourceFromChat,
+	buildCourseFactsCache, courseOfChat, courseViews, createBookCourse, ensureCourseForChat, joinCourse, openCourseBook, startCourseSitting, syncSitting, taughtInCourse, ungroupChat, saveDigest, sittingFromChat, sourceFromChat,
 	type CoursePorts,
 } from "../core/course-ops.ts";
 import { bookPosition, bookSpine, exerciseCounts, itemLabel, scopeLeaves, type CourseBook, type ProofMode } from "../core/book-course.ts";
@@ -132,12 +132,14 @@ export function readCourseView(courseId: string): CourseView | null {
 
 export function listCourses(): Array<{ id: string; title: string; updatedAt: string; sittings: string[]; progress: { done: number; total: number } }> {
 	const ports = coursePorts();
-	return stores.courseStore.list().map((course) => ({
+	const courses = stores.courseStore.list();
+	const cache = courses.length ? buildCourseFactsCache(ports) : null;
+	return courses.map((course) => ({
 		id: course.id,
 		title: course.title,
 		updatedAt: course.updatedAt,
 		sittings: course.sittings.map((s) => s.chatId),
-		progress: courseProgress(courseViews(ports, course)),
+		progress: courseProgress(courseViews(ports, course, { cache })),
 	}));
 }
 

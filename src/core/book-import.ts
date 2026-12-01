@@ -97,7 +97,7 @@ export function runningLines(pages: readonly SourcePage[]): Set<string> {
 
 function headingMatches(line: string, entry: TocEntry): boolean {
 	const text = bare(line).toLowerCase().replace(/\s+/g, " ");
-	const words = entry.title.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 2).slice(0, 2);
+	const words = entry.title.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/).filter((w) => w.length > 2).slice(0, 2);
 	if (!words.length) return false;
 	// "2.3 Title", "2.3. Title" or "Section 2.3 Title".
 	const hasId = new RegExp(`(^|\\s|section\\s)${entry.id.toLowerCase().replace(/\./g, "\\.")}\\.?(\\s|$)`).test(text);
@@ -208,20 +208,22 @@ export function wrapItems(sectionId: string, lines: ReadonlyArray<{ text: string
 			continue;
 		}
 		if (PROOF_START.test(plain) && !inExercises) {
-			const target: Open | null | undefined = open && open.kind !== "proof" ? open : pending.at(-1)?.open;
+			const lastNonProof = [...pending].reverse().find((p) => p.open.kind !== "proof")?.open;
+			const target: Open | null | undefined = open && open.kind !== "proof" ? open : lastNonProof;
 			close();
-			if (lastNumbered && target === lastNumbered && lastNumbered.kind !== "definition") {
-				// A bare numbered head followed by a proof is a theorem.
+			// "Proof of Lemma 1.2.3." names its item; it may not be the last one.
+			const named = /^proof of ([A-Za-z]+) ((?:\d+|[A-Z])(?:\.\d+)+[a-z]?)/i.exec(plain);
+			const namedKind = named ? kindOfWord(named[1]!) : undefined;
+			const namedId = named && namedKind ? `${PREFIX[namedKind]}:${named[2]}` : undefined;
+			const namedResolved = namedId && used.has(namedId) ? namedId : undefined;
+			if (!namedResolved && lastNumbered && target === lastNumbered && lastNumbered.kind !== "definition") {
+				// A bare numbered head followed by an unnamed proof is a theorem.
 				const old = lastNumbered.id;
 				used.delete(old);
 				lastNumbered.kind = "theorem";
 				lastNumbered.id = uniqueId(`thm:${lastNumbered.number}`);
 			}
-			// "Proof of Lemma 1.2.3." names its item; it may not be the last one.
-			const named = /^proof of ([A-Za-z]+) ((?:\d+|[A-Z])(?:\.\d+)+[a-z]?)/i.exec(plain);
-			const namedKind = named ? kindOfWord(named[1]!) : undefined;
-			const namedId = named && namedKind ? `${PREFIX[namedKind]}:${named[2]}` : undefined;
-			const of: string | undefined = namedId && used.has(namedId) ? namedId : target && target.kind !== "example" && target.kind !== "remark" ? target.id : undefined;
+			const of: string | undefined = namedResolved ?? (target && target.kind !== "example" && target.kind !== "remark" && target.kind !== "proof" ? target.id : undefined);
 			if (of) {
 				open = { kind: "proof", id: uniqueId(`proof:${of.replace(/^[a-z-]+:/, "")}`), of, page: printed, body: [text] };
 				if (PROOF_END.test(plain) && plain.length > 12) close();
@@ -254,7 +256,8 @@ export function wrapItems(sectionId: string, lines: ReadonlyArray<{ text: string
 export function sectionPdfPages(manifest: BookManifest, entry: TocEntry, numPages: number): number[] {
 	if (!entry.pages) return [];
 	const offset = manifest.pageOffset ?? 0;
-	const first = entry.pages[0] + offset, last = Math.min(numPages, entry.pages[1] + offset + 1);
+	const first = Math.max(1, entry.pages[0] + offset);
+	const last = Math.min(numPages, entry.pages[1] + offset + 1);
 	return Array.from({ length: Math.max(0, last - first + 1) }, (_, i) => first + i);
 }
 
@@ -270,25 +273,26 @@ export function addUses(sections: Map<string, string>): Map<string, string> {
 	const out = new Map<string, string>();
 	for (const [sectionId, markdown] of sections) {
 		const lines = markdown.split("\n");
-		let current: { index: number; id: string; refs: Set<string> } | null = null;
+		let current: { index: number; id: string; of?: string; refs: Set<string> } | null = null;
 		const flush = () => {
 			if (!current || !current.refs.size) return;
 			lines[current.index] = lines[current.index]!.replace(/\}$/, ` uses="${[...current.refs].join(", ")}"}`);
 		};
 		lines.forEach((line, i) => {
-			const m = /^::: ([a-z]+) \{#([^\s}]+)(.*)\}$/.exec(line);
+			const m = /^::: ([a-z-]+) \{#([^\s}]+)(.*)\}$/.exec(line);
 			if (m) {
 				flush();
-				current = m[1] === "proof" ? null : { index: i, id: m[2]!, refs: new Set() };
+				const of = /of="([^"]+)"/.exec(m[3] ?? "")?.[1];
+				current = { index: i, id: m[2]!, ...(of ? { of } : {}), refs: new Set() };
 				const number = /number="([^"]+)"/.exec(m[3] ?? "")?.[1];
-				if (number && m[1] !== "exercise" && current) known.set(number, current.id);
+				if (number && m[1] !== "exercise" && m[1] !== "proof") known.set(number, current.id);
 				return;
 			}
 			if (line === ":::") { flush(); current = null; return; }
 			if (!current) return;
 			for (const ref of line.matchAll(/\b(\d+\.\d+\.\d+)\b/g)) {
 				const id = known.get(ref[1]!);
-				if (id && id !== (current as { id: string }).id) (current as { refs: Set<string> }).refs.add(id);
+				if (id && id !== current.id && id !== current.of) current.refs.add(id);
 			}
 		});
 		flush();

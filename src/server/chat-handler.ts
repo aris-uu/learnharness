@@ -373,7 +373,8 @@ export async function handleChatInput(
 	const modelIdForCompaction = `${conversationEngine.model.provider}:${conversationEngine.model.id}`;
 	const contextWindow = catalogContextLimits().get(modelIdForCompaction);
 	const thresholdTokens = effectiveThresholdTokens(effective.compaction?.thresholdTokens, contextWindow);
-	const systemPromptTokens = Math.ceil(composeInstructions(record.kind === "practice" ? "practice" : record.kind === "review" ? "reviewer" : "teacher").length / 4);
+	const promptAgentKind = record.kind === "practice" ? "practice" : record.kind === "review" ? "reviewer" : hasProbeDone(record.messages) ? "teacher" : "prober";
+	const systemPromptTokens = Math.ceil(composeInstructions(promptAgentKind, effective.agent.prompts, record.settings?.profile).length / 4);
 	const estimateModel = effective.compaction.includeReasoning ? conversationEngine.model : undefined;
 	const fitsSideContext = (messages: readonly LhMessage[]) => {
 		const live = messages.filter((message) => (message as { role: string }).role !== "system");
@@ -1009,7 +1010,13 @@ export async function handleChatInput(
 								fresh.compaction?.thresholdTokens,
 								catalogContextLimits().get(kickModelId),
 							),
-							systemPromptTokens: Math.ceil(composeInstructions(freshRecord.kind === "practice" ? "practice" : freshRecord.kind === "review" ? "reviewer" : "teacher").length / 4),
+							systemPromptTokens: Math.ceil(
+								composeInstructions(
+									freshRecord.kind === "practice" ? "practice" : freshRecord.kind === "review" ? "reviewer" : hasProbeDone(freshRecord.messages) ? "teacher" : "prober",
+									fresh.agent.prompts,
+									freshRecord.settings?.profile,
+								).length / 4,
+							),
 						};
 					}, chatId);
 			},

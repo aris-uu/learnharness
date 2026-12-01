@@ -202,7 +202,7 @@ export function bookSeed(input: {
 	const reached = notationUpTo(pack.notation, index, Math.max(positionOrder, position.next?.item.order ?? -1));
 	const terms = pack.notation.terminology ?? [];
 	const stateOf = (s: SpineItem): CourseNodeState => (s.binding ? states.get(s.binding.conceptId) : undefined) ?? "later";
-	const done = spine.filter((s) => !s.skipped && stateOf(s) === "done").length;
+	const done = spine.filter((s) => !s.skipped && !s.beforeStart && stateOf(s) === "done").length;
 	const active = spine.filter((s) => !s.skipped && !s.beforeStart).length;
 	const lines: string[] = [];
 	leaves.forEach((leaf, i) => {

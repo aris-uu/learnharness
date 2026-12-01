@@ -14,16 +14,22 @@ import { writeDraftConsolidate } from "@/components/math-mode";
 export { REVIEW_OPENING_PROMPT } from "@/components/review-prompt";
 export const NEW_REVIEW_HREF = "/chat/new?mode=review";
 
-export function StartReviewButton({ due, className }: { due: number; className?: string }) {
+export function StartReviewButton({ due, consolidate, mature, className }: { due: number; consolidate?: number; mature?: number; className?: string }) {
+	const preferConsolidate = typeof consolidate === "number" && typeof mature === "number" && consolidate > 0 && mature === 0;
+	const label = due === 0
+		? "Nothing due — review anyway"
+		: preferConsolidate
+			? `Start consolidation (${consolidate} due)`
+			: `Start review (${due} due)`;
 	return (
 		<Link
 			href={NEW_REVIEW_HREF}
 			data-testid="start-review"
-			aria-disabled={due === 0 || undefined}
-			className={cn("inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm transition-colors hover:bg-accent", due === 0 && "opacity-50", className)}
+			onClick={() => writeDraftConsolidate(preferConsolidate)}
+			className={cn("inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm transition-colors hover:bg-accent", due === 0 && "opacity-60", className)}
 		>
 			<BrainIcon className="size-4" />
-			{due === 0 ? "Nothing due — review anyway" : `Start review (${due} due)`}
+			{label}
 		</Link>
 	);
 }

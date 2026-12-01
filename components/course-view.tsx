@@ -53,6 +53,11 @@ export function CoursePage({ initial }: { initial: CoursePageView }) {
 	const [error, setError] = useState<string | null>(null);
 	const [grouping, setGrouping] = useState(false);
 	const id = view.course.id;
+	useEffect(() => {
+		setView(initial);
+		setTitle(initial.course.title);
+		setDigest(initial.course.digest ?? "");
+	}, [initial]);
 
 	const patch = async (body: { title?: string; digest?: string }, what: string) => {
 		setError(null);
@@ -222,14 +227,30 @@ export function GroupSessions({ courseId, onDone }: { courseId?: string; onDone:
 		if (!res.ok) { setError(String(res.body.error ?? "Could not group.")); return; }
 		onDone(String(res.body.courseId));
 	};
-	const edit = (i: number, change: Partial<MatchRow>) => setRows((r) => r && r.map((row, j) => j === i ? { ...row, ...change } : row));
+	const edit = (i: number, change: Partial<MatchRow>) => setRows((r) => {
+		if (!r) return r;
+		const row = r[i];
+		if (!row) return r;
+		// Splitting a multi-source merge row into "separate" turns each source into its own row so validation passes.
+		if (change.action === "separate" && Object.keys(row.from).length > 1) {
+			const split: MatchRow[] = Object.entries(row.from).map(([chat, nodeId]) => ({
+				courseNodeId: nodeId,
+				title: row.title,
+				from: { [chat]: nodeId },
+				action: "separate",
+				reason: "split from merge",
+			}));
+			return [...r.slice(0, i), ...split, ...r.slice(i + 1)];
+		}
+		return r.map((item, j) => (j === i ? { ...item, ...change } : item));
+	});
 	const sourceName = (id: string) => id === courseId ? "this course" : titles[id] ?? id;
 
 	return (
 		<div className="mt-3 rounded-lg border p-3 text-sm" data-testid="group-sessions">
 			{sessions === null ? <p className="text-muted-foreground">Loading sessions…</p> : (
 				<>
-					<p className="text-xs text-muted-foreground">Pick the sessions that belong together. Their nodes are matched by title; you confirm every row. Evidence, reviews and messages are never edited: old node ids get aliases.</p>
+					<p className="text-xs text-muted-foreground">Pick the sessions that belong together. Their nodes are matched by title; you confirm every row. Confirmed merges combine those concepts into one id across your attempts and sittings.</p>
 					<ul className="mt-2 max-h-56 space-y-0.5 overflow-y-auto">
 						{candidates.map((s) => (
 							<li key={s.id}>
@@ -250,20 +271,31 @@ export function GroupSessions({ courseId, onDone }: { courseId?: string; onDone:
 					<table className="w-full text-xs" data-testid="group-table">
 						<thead className="text-left text-muted-foreground"><tr><th className="py-1">Course node</th><th>Title</th><th>From</th><th>Action</th></tr></thead>
 						<tbody>
-							{rows.map((row, i) => (
-								<tr key={i} className={cn("border-t align-top", row.action === "drop" && "opacity-50")}>
-									<td className="py-1 pr-2"><input value={row.courseNodeId} onChange={(e) => edit(i, { courseNodeId: e.target.value })} className="w-36 rounded border bg-background px-1 font-mono" /></td>
-									<td className="pr-2"><input value={row.title} onChange={(e) => edit(i, { title: e.target.value })} className="w-full rounded border bg-background px-1" /></td>
-									<td className="pr-2">{Object.entries(row.from).map(([chat, node]) => <div key={chat}><span className="text-muted-foreground">{sourceName(chat)}:</span> <span className="font-mono">{node}</span></div>)}<div className="text-muted-foreground">{row.reason}</div></td>
-									<td>
-										<select value={row.action} onChange={(e) => edit(i, { action: e.target.value as MatchRow["action"] })} className="rounded border bg-background">
-											{Object.keys(row.from).length > 1 && <option value="merge">merge</option>}
-											<option value="separate">separate</option>
-											<option value="drop">drop</option>
-										</select>
-									</td>
-								</tr>
-							))}
+							{rows.map((row, i) => {
+								const fromIds = [...new Set(Object.values(row.from))];
+								return (
+									<tr key={i} className={cn("border-t align-top", row.action === "drop" && "opacity-50")}>
+										<td className="py-1 pr-2">
+											{fromIds.length > 1 && row.action === "merge" ? (
+												<select value={row.courseNodeId} onChange={(e) => edit(i, { courseNodeId: e.target.value })} className="w-36 rounded border bg-background px-1 font-mono">
+													{fromIds.map((nid) => <option key={nid} value={nid}>{nid}</option>)}
+												</select>
+											) : (
+												<span className="inline-block w-36 truncate font-mono" title={row.courseNodeId}>{row.courseNodeId}</span>
+											)}
+										</td>
+										<td className="pr-2"><input value={row.title} onChange={(e) => edit(i, { title: e.target.value })} className="w-full rounded border bg-background px-1" /></td>
+										<td className="pr-2">{Object.entries(row.from).map(([chat, node]) => <div key={chat}><span className="text-muted-foreground">{sourceName(chat)}:</span> <span className="font-mono">{node}</span></div>)}<div className="text-muted-foreground">{row.reason}</div></td>
+										<td>
+											<select value={row.action} onChange={(e) => edit(i, { action: e.target.value as MatchRow["action"] })} className="rounded border bg-background">
+												{Object.keys(row.from).length > 1 && <option value="merge">merge</option>}
+												<option value="separate">{Object.keys(row.from).length > 1 ? "split (separate)" : "separate"}</option>
+												<option value="drop">drop</option>
+											</select>
+										</td>
+									</tr>
+								);
+							})}
 						</tbody>
 					</table>
 					<button type="button" onClick={confirm} disabled={busy} data-testid="group-confirm" className="mt-2 rounded-full bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50">Confirm and group</button>

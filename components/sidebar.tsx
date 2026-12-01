@@ -1171,6 +1171,7 @@ function SessionsSidebar() {
 							const target = chats?.find((c) => c.id === ctxChatId);
 							if (!target || target.kind === "practice") return null;
 							const courseId = target.settings?.courseId;
+							if (target.kind === "review" && !courseId) return null;
 							return (
 								<button
 									type="button"

@@ -653,7 +653,7 @@ async function renderPdfPages(
 	// (Skia in-process instead of a DOM canvas). Text-side pdf tools never
 	// needed a browser; now renders don't either.
 	const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-	const data = new Uint8Array(fs.readFileSync(path.resolve(pdfPath)));
+	const data = new Uint8Array(await fs.promises.readFile(path.resolve(pdfPath)));
 	// Standard-font data as a directory path (live-smoke finding 2026-09-19:
 	// without it pdfjs renders non-embedded standard fonts via fallback);
 	// verbosity 0 = errors only (JBIG2 noise on scanned PDFs).

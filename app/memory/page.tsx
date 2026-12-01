@@ -8,9 +8,12 @@ export const dynamic = "force-dynamic";
 export default async function MemoryPage({ searchParams }: { searchParams: Promise<{ show?: string }> }) {
 	const { show } = await searchParams;
 	const view = readMemoryView();
+	const dueItems = view.items.filter((item) => item.due);
+	const consolidate = dueItems.filter((item) => item.stage !== "mature").length;
+	const mature = dueItems.length - consolidate;
 	return (
 		<div className="h-full overflow-y-auto">
-			<MemoryTable view={view} filter={show === "all" ? "all" : "due"} action={<StartReviewButton due={view.items.filter((item) => item.due).length} />} />
+			<MemoryTable view={view} filter={show === "all" ? "all" : "due"} action={<StartReviewButton due={dueItems.length} consolidate={consolidate} mature={mature} />} />
 		</div>
 	);
 }

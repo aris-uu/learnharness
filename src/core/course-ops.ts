@@ -6,8 +6,8 @@
  */
 import type { ChatRecord, PlanTree } from "./contracts.ts";
 import type { ChatStore } from "./ports.ts";
-import type { MathStore } from "./math-concepts.ts";
-import { storeSnapshot } from "./memory/items.ts";
+import type { Attempt, MathStore } from "./math-concepts.ts";
+import { storeSnapshot, type MemoryItemSnapshot } from "./memory/items.ts";
 import type { FsrsWeights } from "./memory/fsrs.ts";
 import { danglingQuestionOf, type LhMessage } from "./native-messages.ts";
 import { indexBook, type BookIndex, type BookPack, type BookStore } from "./book.ts";
@@ -81,25 +81,59 @@ function unlinkChat(ports: CoursePorts, chatId: string): void {
 	ports.chatStore.saveSettings(chatId, rest);
 }
 
+export interface CourseFactsCache {
+	snapshot: readonly MemoryItemSnapshot[];
+	attemptsByConcept: ReadonlyMap<string, readonly Attempt[]>;
+}
+
+export function buildCourseFactsCache(ports: CoursePorts): CourseFactsCache | null {
+	if (!ports.mathStore) return null;
+	const now = (ports.now ?? Date.now)();
+	const attemptsByConcept = new Map<string, Attempt[]>();
+	for (const a of ports.mathStore.attempts()) {
+		if (a.implicit) continue;
+		(attemptsByConcept.get(a.conceptId) ?? attemptsByConcept.set(a.conceptId, []).get(a.conceptId)!).push(a);
+	}
+	return { snapshot: storeSnapshot(ports.mathStore, now, ports.weights?.()), attemptsByConcept };
+}
+
 /**
  * The facts per course node: the node IS a global concept, so its facts are
  * the concept's over every session. `excludeChatId` leaves out one sitting
  * (the running one), so the seed in its system prompt stays stable while it
  * records evidence.
  */
-export function courseFacts(ports: CoursePorts, course: CourseRecord, options: { excludeChatId?: string } = {}): Map<string, CourseNodeFacts> {
+export function courseFacts(ports: CoursePorts, course: CourseRecord, options: { excludeChatId?: string; cache?: CourseFactsCache | null } = {}): Map<string, CourseNodeFacts> {
 	const facts = new Map<string, CourseNodeFacts>();
 	if (!ports.mathStore) return facts;
 	const ids = new Set(course.map.nodes.map((n) => n.id));
+	if (ids.size === 0) return facts;
+	if (!options.excludeChatId && options.cache) {
+		for (const item of options.cache.snapshot) {
+			if (!ids.has(item.id) || item.evidenceCount === 0) continue;
+			const own = options.cache.attemptsByConcept.get(item.id) ?? [];
+			facts.set(item.id, {
+				solid: item.mastery === "solid",
+				attempted: own.some((a) => a.outcome !== "learner_override"),
+				stale: item.stale,
+				habits: own.flatMap((a) => a.habits ?? []),
+			});
+		}
+		return facts;
+	}
 	const store = ports.mathStore;
 	const view: MathStore = options.excludeChatId
 		? { ...store, attempts: () => store.attempts().filter((a) => a.chatId !== options.excludeChatId) }
 		: store;
 	const now = (ports.now ?? Date.now)();
-	const attempts = view.attempts().filter((a) => ids.has(a.conceptId) && !a.implicit);
+	const attemptsByConcept = new Map<string, Attempt[]>();
+	for (const a of view.attempts()) {
+		if (!ids.has(a.conceptId) || a.implicit) continue;
+		(attemptsByConcept.get(a.conceptId) ?? attemptsByConcept.set(a.conceptId, []).get(a.conceptId)!).push(a);
+	}
 	for (const item of storeSnapshot(view, now, ports.weights?.())) {
 		if (!ids.has(item.id) || item.evidenceCount === 0) continue;
-		const own = attempts.filter((a) => a.conceptId === item.id);
+		const own = attemptsByConcept.get(item.id) ?? [];
 		facts.set(item.id, {
 			solid: item.mastery === "solid",
 			attempted: own.some((a) => a.outcome !== "learner_override"),
@@ -110,7 +144,7 @@ export function courseFacts(ports: CoursePorts, course: CourseRecord, options: {
 	return facts;
 }
 
-export function courseViews(ports: CoursePorts, course: CourseRecord, options: { excludeChatId?: string } = {}): CourseNodeView[] {
+export function courseViews(ports: CoursePorts, course: CourseRecord, options: { excludeChatId?: string; cache?: CourseFactsCache | null } = {}): CourseNodeView[] {
 	return courseNodeViews(course, courseFacts(ports, course, options));
 }
 

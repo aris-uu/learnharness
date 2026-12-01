@@ -47,9 +47,16 @@ async function fromPdf(pdfPath: string, packDir: string, argv: string[]): Promis
 		const running = runningLines([...pages.values()]);
 		const drafts = new Map<string, string>();
 		const report: string[] = [];
+		const packRoot = path.resolve(packDir);
+		const safeSectionFile = (rel: string): string => {
+			const full = path.resolve(packRoot, rel);
+			if (!full.startsWith(packRoot + path.sep)) throw new Error(`Section file "${rel}" escapes pack directory "${packRoot}".`);
+			fs.mkdirSync(path.dirname(full), { recursive: true });
+			return full;
+		};
 		fs.mkdirSync(path.join(packDir, "sections"), { recursive: true });
 		for (const { entry, next } of leaves) {
-			const file = path.join(packDir, entry.file ?? `sections/${entry.id}.md`);
+			const file = safeSectionFile(entry.file ?? `sections/${entry.id}.md`);
 			const existing = fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : null;
 			const placeholder = existing === null || existing.trim() === PLACEHOLDER;
 			if (only && !only.has(entry.id)) { if (existing === null) fs.writeFileSync(file, `${PLACEHOLDER}\n`); continue; }
@@ -62,7 +69,7 @@ async function fromPdf(pdfPath: string, packDir: string, argv: string[]): Promis
 		}
 		for (const [sectionId, markdown] of addUses(drafts)) {
 			const entry = leaves.find((l) => l.entry.id === sectionId)!.entry;
-			fs.writeFileSync(path.join(packDir, entry.file ?? `sections/${entry.id}.md`), markdown);
+			fs.writeFileSync(safeSectionFile(entry.file ?? `sections/${entry.id}.md`), markdown);
 		}
 		for (const line of report) console.log(line);
 		if (imageOnly) console.log(`${imageOnly} page(s) had no text layer (scanned images): those need OCR first.`);
@@ -142,12 +149,16 @@ async function main(argv: string[]): Promise<number> {
 		fs.rmSync(staging, { recursive: true, force: true });
 		copyDir(source, staging);
 		if (checked.size) fs.writeFileSync(path.join(staging, "review.json"), JSON.stringify({ checked: [...checked].sort() }, null, 2) + "\n");
-		// A relative pdf path names a file beside the source pack: make it absolute for the installed copy.
-		const manifest = read.manifest as BookManifest;
-		if (manifest.pdf && !path.isAbsolute(manifest.pdf)) {
-			fs.writeFileSync(path.join(staging, "book.json"), JSON.stringify({ ...manifest, pdf: path.resolve(source, manifest.pdf) }, null, 2) + "\n");
+		// A relative pdf path pointing outside the source pack names a file beside it: make it absolute for the installed copy.
+		let finalManifest = read.manifest as BookManifest;
+		if (finalManifest.pdf && !path.isAbsolute(finalManifest.pdf)) {
+			const resolvedPdf = path.resolve(source, finalManifest.pdf);
+			if (!resolvedPdf.startsWith(source + path.sep)) {
+				finalManifest = { ...finalManifest, pdf: resolvedPdf };
+				fs.writeFileSync(path.join(staging, "book.json"), JSON.stringify(finalManifest, null, 2) + "\n");
+			}
 		}
-		if (!packPdfPath(staging, read.manifest as BookManifest)) console.log("  note: no PDF found (book.json \"pdf\" or source.pdf): the page view and book_page are off for this book.");
+		if (!packPdfPath(staging, finalManifest)) console.log("  note: no PDF found (book.json \"pdf\" or source.pdf): the page view and book_page are off for this book.");
 		fs.rmSync(dest, { recursive: true, force: true });
 		fs.renameSync(staging, dest);
 		console.log(`Imported ${id} → ${dest}`);

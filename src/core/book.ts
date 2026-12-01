@@ -94,6 +94,8 @@ export interface BookItem {
 	order: number;
 	/** 1-based line of the opening fence in its section file. */
 	line: number;
+	/** 1-based line of the closing fence in its section file. */
+	endLine?: number;
 }
 
 export interface BookPack {
@@ -225,7 +227,7 @@ export function parseSection(sectionId: string, markdown: string): { items: Book
 	const problems: string[] = [];
 	const lines = markdown.split(/\r?\n/);
 	let open: { kind: string; head: string; line: number; body: string[] } | null = null;
-	let proofs = 0;
+	const proofsByTarget = new Map<string, number>();
 	lines.forEach((text, index) => {
 		const line = index + 1;
 		if (open) {
@@ -235,7 +237,12 @@ export function parseSection(sectionId: string, markdown: string): { items: Book
 				if (!(ITEM_KINDS as readonly string[]).includes(open.kind)) problems.push(`${sectionId}:${open.line}: unknown item kind "${open.kind}" (one of ${ITEM_KINDS.join(", ")}).`);
 				const kind = open.kind as BookItemKind;
 				const of = parsed.attrs.of;
-				const id = parsed.id ?? (kind === "proof" && of ? `proof:${of.replace(/^[a-z-]+:/, "")}${proofs++ ? `-${proofs}` : ""}` : undefined);
+				let id = parsed.id;
+				if (!id && kind === "proof" && of) {
+					const n = (proofsByTarget.get(of) ?? 0) + 1;
+					proofsByTarget.set(of, n);
+					id = `proof:${of.replace(/^[a-z-]+:/, "")}${n > 1 ? `-${n}` : ""}`;
+				}
 				if (!id) problems.push(`${sectionId}:${open.line}: ${kind} block has no id ({#kind:number}).`);
 				else if (!ITEM_ID_PATTERN.test(id)) problems.push(`${sectionId}:${open.line}: item id "${id}" must look like "thm:2.3.4".`);
 				const page = parsed.attrs.page !== undefined ? Number(parsed.attrs.page) : undefined;
@@ -254,6 +261,7 @@ export function parseSection(sectionId: string, markdown: string): { items: Book
 					text: body,
 					order: items.length,
 					line: open.line,
+					endLine: line,
 				});
 				open = null;
 				return;
@@ -433,6 +441,7 @@ export function validateBook(
 			}
 		}
 	}
+	const seenSolutions = new Map<string, string>();
 	for (const [file, markdown] of input.solutionFiles ?? []) {
 		const parsed = parseSolutions(file, markdown);
 		errors.push(...parsed.problems);
@@ -440,6 +449,9 @@ export function validateBook(
 			const target = index.byId.get(of);
 			if (!target) errors.push(`${file}: a solution of "${of}", which is no item.`);
 			else if (target.kind !== "exercise") errors.push(`${file}: a solution of ${of}, which is a ${target.kind}, not an exercise.`);
+			const prev = seenSolutions.get(of);
+			if (prev) errors.push(`${file}: duplicate solution of ${of} (also in ${prev}).`);
+			else seenSolutions.set(of, file);
 		}
 	}
 	for (const symbol of notation.symbols) {
@@ -478,7 +490,7 @@ export function searchBook(pack: BookPack, index: BookIndex, query: string, limi
 		lines.forEach((text, i) => {
 			if (hits.length >= limit || !text.toLowerCase().includes(q)) return;
 			const at = i + 1;
-			const item = [...items].reverse().find((it) => it.line <= at && at <= it.line + it.text.split("\n").length + 1);
+			const item = [...items].reverse().find((it) => it.line <= at && at <= (it.endLine ?? (it.line + it.text.split("\n").length + 1)));
 			hits.push({ sectionId, ...(item ? { itemId: item.id } : {}), snippet: text.trim().slice(0, 240) });
 		});
 		if (hits.length >= limit) break;

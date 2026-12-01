@@ -659,8 +659,9 @@ export interface ChatCourseView {
 export function useChatCourse(chatId: string | undefined): ChatCourseView | null {
 	const [course, setCourse] = useState<ChatCourseView | null>(null);
 	useEffect(() => {
-		if (!chatId) return;
+		if (!chatId) { setCourse(null); return; }
 		let live = true;
+		setCourse(null);
 		fetch(`/api/chats/${chatId}/course`)
 			.then((res) => (res.ok ? res.json() : null))
 			.then((body: { course?: ChatCourseView | null } | null) => { if (live) setCourse(body?.course ?? null); })
@@ -741,6 +742,9 @@ export function PlanPopup({ messages, onClose, chatId }: { messages: readonly Po
 	// top-left zoom:1 state (owner, plan-graph round 4).
 	const [settled, setSettled] = useState(false);
 
+	useEffect(() => {
+		userAdjustedRef.current = false;
+	}, [scope]);
 	useEffect(() => {
 		if (atFloor) userAdjustedRef.current = false;
 	}, [atFloor]);

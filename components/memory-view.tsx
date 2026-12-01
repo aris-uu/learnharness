@@ -24,7 +24,7 @@ const DAY_MS = 86_400_000;
 
 function relativeDays(fromMs: number, toMs: number): string {
 	const days = (toMs - fromMs) / DAY_MS;
-	if (Math.abs(days) < 1) return days < 0 ? "today" : "within a day";
+	if (Math.abs(days) < 1) return days <= 0 ? "today" : "within a day";
 	const n = Math.round(Math.abs(days));
 	return days < 0 ? `${n}d overdue` : `in ${n}d`;
 }
@@ -51,7 +51,7 @@ export function MemoryTable({ view, filter, action }: { view: MemoryView; filter
 	const shown = filter === "due" ? view.items.filter((item) => item.due) : view.items;
 	const due = view.items.filter((item) => item.due).length;
 	const stale = view.items.filter((item) => item.stale).length;
-	const unverified = view.items.filter((item) => item.status === "unverified").length;
+	const unverified = view.items.filter((item) => !item.retired && item.status === "unverified").length;
 	const toConsolidate = view.items.filter((item) => item.due && item.stage !== "mature").length;
 	const others = view.items.filter((item) => !item.retired).map((item) => ({ id: item.id, title: item.title }));
 	return (

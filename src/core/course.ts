@@ -87,8 +87,9 @@ export function emptyCourse(input: { id?: string; title: string; nowIso: string;
 export function isCourseRecord(value: unknown): value is CourseRecord {
 	const r = value as Partial<CourseRecord> | null;
 	return !!r && typeof r === "object" && r.format === COURSE_FORMAT && typeof r.id === "string" && COURSE_ID_PATTERN.test(r.id) &&
-		typeof r.title === "string" && Array.isArray(r.sources) && !!r.map && Array.isArray(r.map.nodes) && Array.isArray(r.map.edges) &&
-		Array.isArray(r.sittings);
+		typeof r.title === "string" && typeof r.createdAt === "string" && typeof r.updatedAt === "string" &&
+		Array.isArray(r.sources) && !!r.map && Array.isArray(r.map.nodes) && Array.isArray(r.map.edges) &&
+		Array.isArray(r.mapHistory) && Array.isArray(r.sittings);
 }
 
 // ─── Sources ─────────────────────────────────────────────────────────────────

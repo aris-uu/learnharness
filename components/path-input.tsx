@@ -80,6 +80,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 		let pendingPaste: string[] = [];
 		let pendingCitations: InsertCitationDetail[] = [];
 		let mounted = true;
+		let resetGeneration = 0;
 		const history = new PathInputHistory();
 
 		function remember() {
@@ -235,12 +236,14 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			event.preventDefault();
 			const text = event.clipboardData?.getData("text/plain") ?? "";
 			if (text === "") {
+				if (!callbacks.current.fileInsertion) return;
 				// A pasted picture joins the draft as an ordinary file path.
 				const image = Array.from(event.clipboardData?.items ?? []).find((item) => item.kind === "file" && item.type.startsWith("image/"))?.getAsFile();
 				if (image) {
+					const gen = resetGeneration;
 					uploadPastedImage(image)
-						.then((path) => { if (mounted) stage([path]); })
-						.catch(() => { if (mounted) replace("[image paste failed]"); });
+						.then((path) => { if (mounted && gen === resetGeneration && callbacks.current.fileInsertion) stage([path]); })
+						.catch((err) => { console.warn("[path-input] image paste upload failed:", err); });
 				}
 				return;
 			}
@@ -300,7 +303,10 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 				const previous = snapshot();
 				// Dictation appends are undoable; a controlled reset starts fresh history.
 				if (next && next.startsWith(current)) history.push(previous);
-				else history.reset();
+				else {
+					history.reset();
+					resetGeneration++;
+				}
 				const selection = saved.anchor === current.length && saved.focus === current.length
 					? { anchor: next.length, focus: next.length } : clampPathSelection(next, saved);
 				current = next;

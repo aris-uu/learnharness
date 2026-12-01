@@ -7,5 +7,5 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 	const itemIds = Array.isArray(body.itemIds) ? body.itemIds.filter((x): x is string => typeof x === "string") : [];
 	if (!itemIds.length || typeof body.checked !== "boolean") return Response.json({ error: "Pass itemIds and checked." }, { status: 400 });
 	const result = setBookChecked(id, itemIds, body.checked);
-	return "error" in result ? Response.json(result, { status: 400 }) : Response.json(result);
+	return "error" in result ? Response.json(result, { status: 404 }) : Response.json(result);
 }

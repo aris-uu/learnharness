@@ -1,6 +1,6 @@
 /**
  * Fitted FSRS-7 weights — fs adapter for core/memory/fsrs.ts's
- * FsrsWeightsStore: data/memory/fsrs-weights.json, written whole (atomic)
+ * FsrsWeightsStore: data/math/fsrs-weights.json, written whole (atomic)
  * by each successful refit (docs/fsrs7-plan.md). Missing, corrupt or
  * out-of-bounds files read as undefined, so scheduling falls back to the
  * library defaults.
@@ -31,6 +31,8 @@ export function createFsrsWeightsStore(file: string, options: { fit?: Fit; now?:
 	// One array per file version, so fsrs.ts's per-weights cache is reused.
 	let cached: { key: string; weights: FsrsWeights | undefined } | null = null;
 	let running = false;
+	let runningCount = 0;
+	let queued: readonly TrainingReview[][] | null = null;
 
 	const read = (): FsrsWeights | undefined => {
 		let stat: fs.Stats;
@@ -49,22 +51,42 @@ export function createFsrsWeightsStore(file: string, options: { fit?: Fit; now?:
 		return weights;
 	};
 
+	const runOne = async (items: readonly TrainingReview[][]): Promise<void> => {
+		let current: readonly TrainingReview[][] | null = items;
+		running = true;
+		try {
+			while (current) {
+				runningCount = current.length;
+				const batch = current;
+				queued = null;
+				try {
+					const result = await fit(batch);
+					if (result) {
+						const record: FsrsWeightsRecord = { version: "FSRS-7", weights: result.weights, items: result.items, fittedAt: new Date(now()).toISOString() };
+						fs.mkdirSync(path.dirname(file), { recursive: true });
+						writeFileAtomicSync(file, `${JSON.stringify(record, null, "\t")}\n`, { allowInPlaceFallback: true });
+					}
+				} catch (error) {
+					console.warn("[fsrs] refit failed; keeping the current weights:", error);
+				}
+				current = queued;
+			}
+		} finally {
+			running = false;
+			runningCount = 0;
+			queued = null;
+		}
+	};
+
 	return {
 		read,
 		async refit(items) {
-			if (running) return;
-			running = true;
-			try {
-				const result = await fit(items);
-				if (!result) return;
-				const record: FsrsWeightsRecord = { version: "FSRS-7", weights: result.weights, items: result.items, fittedAt: new Date(now()).toISOString() };
-				fs.mkdirSync(path.dirname(file), { recursive: true });
-				writeFileAtomicSync(file, `${JSON.stringify(record, null, "\t")}\n`);
-			} catch (error) {
-				console.warn("[fsrs] refit failed; keeping the current weights:", error);
-			} finally {
-				running = false;
+			if (running) {
+				// Queue a trailing pass only when strictly newer training items arrived mid-fit.
+				if (items.length > runningCount && (!queued || items.length > queued.length)) queued = items;
+				return;
 			}
+			await runOne(items);
 		},
 	};
 }

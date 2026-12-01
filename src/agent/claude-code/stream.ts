@@ -178,6 +178,9 @@ class ClaudeTurn {
 			case "messageStart":
 				this.skippedBareCall = false;
 				this.awaitingRetry = false;
+				this.contentIndexes.clear();
+				this.partialJson.clear();
+				this.toolBlocks.clear();
 				this.messageStart = { content: this.output.content.length, intents: this.intents.length, stopReason: this.output.stopReason };
 				this.updateUsage(event.usage);
 				this.start();
@@ -321,15 +324,16 @@ class ClaudeTurn {
 
 	private startBlock(index: number, block: CliBlock): void {
 		const contentIndex = this.output.content.length;
-		this.contentIndexes.set(index, contentIndex);
 
 		switch (block.type) {
 			case "text":
+				this.contentIndexes.set(index, contentIndex);
 				this.output.content.push({ type: "text", text: "" });
 				this.stream.push({ type: "text_start", contentIndex, partial: this.output });
 				return;
 
 			case "thinking":
+				this.contentIndexes.set(index, contentIndex);
 				this.output.content.push({ type: "thinking", thinking: "" });
 				this.stream.push({ type: "thinking_start", contentIndex, partial: this.output });
 				return;
@@ -633,7 +637,11 @@ class ClaudeProcess implements LiveProcess {
 
 	private handleLine(line: string): void {
 		if (this.stopping || !line.trim()) return;
-		if (this.contextProbe?.handle(JSON.parse(line))) return;
+		if (this.contextProbe) {
+			try {
+				if (this.contextProbe.handle(JSON.parse(line))) return;
+			} catch { /* non-JSON stdout falls through to parseCliLine */ }
+		}
 		const event = parseCliLine(line);
 		if (!event) return;
 		if (event.type === "toolResults") {

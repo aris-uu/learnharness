@@ -38,6 +38,14 @@ export function parseBookAddress(source: string): { bookId: string; itemId: stri
 }
 
 const cache = new Map<string, Promise<BookItemPayload | null>>();
+export function invalidateBookItemCache(bookId: string, itemIds?: readonly string[]): void {
+	if (!itemIds) {
+		const prefix = `${bookId}/`;
+		for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key);
+		return;
+	}
+	for (const itemId of itemIds) cache.delete(`${bookId}/${itemId}`);
+}
 function fetchItem(bookId: string, itemId: string): Promise<BookItemPayload | null> {
 	const key = `${bookId}/${itemId}`;
 	let hit = cache.get(key);
@@ -115,13 +123,23 @@ export function BookBlock({ bookId, itemId, nested = false }: { bookId: string; 
 /** A printed page of the book's PDF in a dialog, with previous / next. */
 export function BookPageViewer({ bookId, page, onPage, onClose }: { bookId: string; page: number; onPage: (page: number) => void; onClose: () => void }) {
 	const [failed, setFailed] = useState<string | null>(null);
-	useEffect(() => { setFailed(null); }, [page]);
+	const [erroredPage, setErroredPage] = useState<number | null>(null);
+	useEffect(() => { setFailed(null); setErroredPage(null); }, [bookId, page]);
+	useEffect(() => {
+		if (erroredPage !== page) return;
+		let live = true;
+		void fetch(`/api/books/${bookId}/pages/${page}`)
+			.then((r) => r.json())
+			.then((b: { error?: string }) => { if (live) setFailed(b.error ?? "The page could not be rendered."); })
+			.catch(() => { if (live) setFailed("The page could not be rendered."); });
+		return () => { live = false; };
+	}, [bookId, page, erroredPage]);
 	return (
 		<HostDialog open aria-label={`Page ${page}`} onClose={() => { onClose(); return "closed"; }}
 			backdropProps={{ className: "fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm", "data-testid": "book-page-viewer" }}
 			frame={<div className="relative flex max-h-[94vh] w-[min(900px,96vw)] flex-col rounded-lg border bg-card shadow-xl" />}>
 			<div className="flex items-center gap-2 border-b px-3 py-2 text-sm">
-				<button type="button" aria-label="Previous page" onClick={() => onPage(page - 1)} className="rounded p-1 hover:bg-accent"><ChevronLeftIcon className="size-4" /></button>
+				<button type="button" aria-label="Previous page" disabled={page <= 1} onClick={() => onPage(Math.max(1, page - 1))} className="rounded p-1 hover:bg-accent disabled:opacity-40"><ChevronLeftIcon className="size-4" /></button>
 				<span className="tabular-nums">Page {page}</span>
 				<button type="button" aria-label="Next page" onClick={() => onPage(page + 1)} className="rounded p-1 hover:bg-accent"><ChevronRightIcon className="size-4" /></button>
 				<button type="button" aria-label="Close" onClick={onClose} className="ml-auto rounded p-1 hover:bg-accent"><XIcon className="size-4" /></button>
@@ -131,7 +149,7 @@ export function BookPageViewer({ bookId, page, onPage, onClose }: { bookId: stri
 					? <p className="p-4 text-sm text-destructive">{failed}</p>
 					// eslint-disable-next-line @next/next/no-img-element
 					: <img key={page} src={`/api/books/${bookId}/pages/${page}`} alt={`Page ${page} of the book`} className="mx-auto max-w-full"
-						onError={() => { void fetch(`/api/books/${bookId}/pages/${page}`).then((r) => r.json()).then((b: { error?: string }) => setFailed(b.error ?? "The page could not be rendered.")).catch(() => setFailed("The page could not be rendered.")); }} />}
+						onError={() => setErroredPage(page)} />}
 			</div>
 		</HostDialog>
 	);

@@ -60,6 +60,7 @@ function sectionSlice(pack: BookPack, index: BookIndex, sectionId: string, from?
 	const a = from ? items.find((i) => i.id === from) : items[0];
 	const b = to ? items.find((i) => i.id === to) : items.at(-1);
 	if (!a || !b) return { error: `${!a ? from : to} is not an item of §${sectionId}. Items: ${items.map((i) => i.id).join(", ")}.` };
+	if (a.order > b.order) return { error: `fromItem "${a.id}" comes after toItem "${b.id}" in §${sectionId}.` };
 	const lines = markdown.split(/\r?\n/);
 	const next = items.find((i) => i.order > b.order);
 	const start = from ? a.line - 1 : 0;
@@ -212,11 +213,12 @@ export function bookTools(ctx: BookToolContext, options: { only?: readonly strin
 				const bound = exerciseConcepts(b.index, b.book, item);
 				let credited: string[] = [];
 				if (input.grade && input.status !== "skipped") {
-					const named = input.grade.concepts?.length ? input.grade.concepts : bound;
-					if (!named.length) return { ok: false, error: `${exerciseLabel(item)} names no concepts it uses, so the grade needs grade.concepts: the concept(s) of this course's map that the learner's work actually showed (usually one). Or record the exercise without grade.` };
-					const unknown = named.filter((c) => !ctx.mathStore?.graph().concepts[c]);
-					if (unknown.length) return { ok: false, error: `Not concepts: ${unknown.join(", ")}. The exercise uses ${bound.length ? bound.join(", ") : "no bound concept yet (bind its items with plan_init in a sitting, or name concepts)"}.` };
 					if (!ctx.mathStore) return { ok: false, error: "No evidence store: record the exercise without grade." };
+					const named = [...new Set(input.grade.concepts?.length ? input.grade.concepts : bound)];
+					if (!named.length) return { ok: false, error: `${exerciseLabel(item)} names no concepts it uses, so the grade needs grade.concepts: the concept(s) of this course's map that the learner's work actually showed (usually one). Or record the exercise without grade.` };
+					const concepts = ctx.mathStore.graph().concepts;
+					const unknown = named.filter((c) => !concepts[c]);
+					if (unknown.length) return { ok: false, error: `Not concepts: ${unknown.join(", ")}. The exercise uses ${bound.length ? bound.join(", ") : "no bound concept yet (bind its items with plan_init in a sitting, or name concepts)"}.` };
 					for (const conceptId of named) {
 						const attempt: Attempt = {
 							id: named.length > 1 ? `${toolCallId}:${conceptId}` : toolCallId,
@@ -393,7 +395,8 @@ export function bookPlan(
 	const scopes = Object.entries(bindings)
 		.filter(([, bd]) => bd.relation !== "same" && !graph?.concepts[bd.conceptId])
 		.flatMap(([itemId, bd]) => {
-			const scope = scopeFromItem(b.index.byId.get(itemId)!, b.pack.manifest.title);
+			const item = b.index.byId.get(itemId);
+			const scope = item ? scopeFromItem(item, b.pack.manifest.title) : null;
 			return scope ? [{ id: bd.conceptId, ...scope }] : [];
 		});
 	return {

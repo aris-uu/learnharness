@@ -69,10 +69,20 @@ export function packPdfPath(dir: string, manifest: Pick<BookManifest, "pdf">): s
 function signature(dir: string): string {
 	const parts: string[] = [];
 	const stat = (file: string) => { try { const s = fs.statSync(/* turbopackIgnore: true */ file); parts.push(`${file}:${s.mtimeMs}:${s.size}`); } catch { parts.push(`${file}:-`); } };
-	for (const name of ["book.json", "notation.json", "review.json"]) stat(path.join(dir, name));
-	for (const sub of ["sections", "solutions"]) {
-		try { for (const f of fs.readdirSync(/* turbopackIgnore: true */ path.join(dir, sub)).sort()) stat(path.join(dir, sub, f)); } catch { /* none */ }
-	}
+	const walk = (folder: string) => {
+		let entries: fs.Dirent[];
+		try { entries = fs.readdirSync(/* turbopackIgnore: true */ folder, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)); }
+		catch { return; }
+		for (const entry of entries) {
+			const full = path.join(folder, entry.name);
+			if (entry.isDirectory()) walk(full);
+			else stat(full);
+		}
+	};
+	for (const name of ["book.json", "notation.json", "review.json", "source.pdf"]) stat(path.join(dir, name));
+	const manifest = readJson(path.join(dir, "book.json")).value as Partial<BookManifest> | undefined;
+	if (typeof manifest?.pdf === "string" && manifest.pdf.trim()) stat(path.resolve(dir, manifest.pdf));
+	for (const sub of ["sections", "solutions"]) walk(path.join(dir, sub));
 	return parts.join("|");
 }
 

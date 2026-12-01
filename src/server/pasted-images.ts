@@ -9,8 +9,11 @@ export function pastedImagesDir(): string {
 	return path.join(PATHS.data, "pasted-images");
 }
 
+export type PastedImageExtension = "png" | "jpg" | "webp" | "gif";
+const VALID_EXTENSIONS: ReadonlySet<string> = new Set<PastedImageExtension>(["png", "jpg", "webp", "gif"]);
+
 /** The extension for real image bytes, or null. The content decides, not a header. */
-export function pastedImageExtension(bytes: Uint8Array): "png" | "jpg" | "webp" | "gif" | null {
+export function pastedImageExtension(bytes: Uint8Array): PastedImageExtension | null {
 	const ascii = (start: number, end: number) => String.fromCharCode(...bytes.subarray(start, end));
 	if (bytes.length >= 8 && bytes[0] === 0x89 && ascii(1, 4) === "PNG") return "png";
 	if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpg";
@@ -20,7 +23,8 @@ export function pastedImageExtension(bytes: Uint8Array): "png" | "jpg" | "webp" 
 }
 
 /** Saves a pasted image and returns the absolute path the tutor can read. */
-export function savePastedImage(bytes: Uint8Array, extension: string, dir: string = pastedImagesDir()): string {
+export function savePastedImage(bytes: Uint8Array, extension: PastedImageExtension, dir: string = pastedImagesDir()): string {
+	if (!VALID_EXTENSIONS.has(extension)) throw new Error(`Unsupported pasted image extension: ${String(extension)}`);
 	fs.mkdirSync(dir, { recursive: true });
 	const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 	const file = path.join(dir, `scratchwork-${stamp}-${randomBytes(3).toString("hex")}.${extension}`);
