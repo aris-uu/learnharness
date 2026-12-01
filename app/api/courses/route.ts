@@ -1,4 +1,4 @@
-import { adoptChat, applyGroup, CourseGroupError, listBooks, listCourses, newBookCourse, proposeGroup } from "@/src/server";
+import { adoptChat, applyGroup, ConceptError, CourseGroupError, listBooks, listCourses, newBookCourse, proposeGroup } from "@/src/server";
 import type { NodeMatchRow } from "@/src/core";
 
 /**
@@ -55,7 +55,7 @@ export async function POST(req: Request) {
 		}
 		return Response.json({ error: "action must be book, adopt, propose or group" }, { status: 400 });
 	} catch (error) {
-		if (error instanceof CourseGroupError) return Response.json({ error: error.message }, { status: 400 });
+		if (error instanceof CourseGroupError || error instanceof ConceptError) return Response.json({ error: error.message }, { status: 400 });
 		throw error;
 	}
 }

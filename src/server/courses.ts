@@ -15,7 +15,7 @@ import {
 	type CourseNodeView, type CourseRecord, type NodeMatchRow,
 } from "../core/course.ts";
 import { stores } from "./stores.ts";
-import { mergeConcepts } from "./concepts.ts";
+import { mergeConcepts, validateConceptMerge } from "./concepts.ts";
 
 export function coursePorts(): CoursePorts {
 	return {
@@ -237,22 +237,29 @@ export function applyGroup(input: { courseId: string | null; chatIds: readonly s
 	if (problems.length) throw new CourseGroupError(problems.join(" "));
 	// The existing course map is the base: its nodes keep their ids.
 	const { map, merges } = mapFromMatches(input.rows, sources, existing?.map);
+	// Validate every merge BEFORE mutating any store so failures never leave partial state.
+	for (const merge of merges) validateConceptMerge(merge.from, merge.into);
 	const now = new Date().toISOString();
-	// Move chats out of other courses first.
+	let course: CourseRecord = existing ?? emptyCourse({ title: input.title?.trim() || chats[0]!.title, nowIso: now });
+	// Apply confirmed merges first so attempts.jsonl, chat trees and goals already reflect the merged ids
+	// before reconstructed hand-offs inspect courseViews.
+	for (const merge of merges) mergeConcepts(merge.from, merge.into, { reason: `course grouping (${course.id})` });
+	if (existing) course = stores.courseStore.get(existing.id) ?? course;
+	// Move chats out of other courses.
 	for (const chat of chats) {
 		const other = courseOfChat(ports, chat.id);
 		if (other && other.id !== existing?.id) ungroupChat(ports, other.id, chat.id);
 	}
-	let course: CourseRecord = existing ?? emptyCourse({ title: input.title?.trim() || chats[0]!.title, nowIso: now });
 	course = { ...course, map, updatedAt: now };
 	if (input.title?.trim()) course = { ...course, title: input.title.trim() };
-	for (const chat of [...chats].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+	const rename = new Map(merges.map((m) => [m.from, m.into]));
+	for (const original of [...chats].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+		const chat = stores.chatStore.getChat(original.id) ?? original;
 		const source = sourceFromChat(chat);
 		if (source && !course.sources.some((s) => s.chatId === chat.id)) course = { ...course, sources: [...course.sources, source] };
 		let sitting = sittingFromChat(chat);
 		if (!sitting.handoff && (chat.kind ?? "teach") === "teach") {
 			// §9.1 step 4, per adopted teach chat: a reconstructed hand-off.
-			const rename = new Map(merges.map((m) => [m.from, m.into]));
 			const nodes = new Set((chat.tree?.nodes ?? []).map((n) => rename.get(n.id) ?? n.id));
 			const views = courseViews(ports, course).filter((v) => nodes.has(v.id));
 			sitting = { ...sitting, handoff: reconstructedHandoff({ title: chat.title, views }), handoffSource: "reconstructed" };
@@ -261,7 +268,5 @@ export function applyGroup(input: { courseId: string | null; chatIds: readonly s
 	}
 	stores.courseStore.save(course);
 	for (const chat of chats) stores.chatStore.saveSettings(chat.id, { ...stores.chatStore.getChat(chat.id)?.settings, courseId: course.id });
-	// The confirmed merges, for good: one concept per idea, no alias table.
-	for (const merge of merges) mergeConcepts(merge.from, merge.into, { reason: `course grouping (${course.id})` });
 	return stores.courseStore.get(course.id) ?? course;
 }

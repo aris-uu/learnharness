@@ -281,6 +281,10 @@ export function startCourseSitting(ports: CoursePorts, newChatId: string, fromCh
 	const next = upsertSitting(course, sittingFromChat(chat), iso(ports));
 	ports.courseStore.save(next);
 	linkChat(ports, newChatId, next.id);
+	if (next.book && chat.settings?.profile !== "math") {
+		const latest = ports.chatStore.getChat(newChatId)?.settings ?? chat.settings;
+		ports.chatStore.saveSettings(newChatId, { ...latest, profile: "math" });
+	}
 	if (next.map.nodes.length && !chat.tree) ports.chatStore.saveTree(newChatId, { ...next.map, version: 1 });
 	return next;
 }
@@ -319,10 +323,12 @@ export function saveDigest(ports: CoursePorts, course: CourseRecord, digest: str
 
 // ─── Grouping (§9.2) ─────────────────────────────────────────────────────────
 
-/** Remove a chat from its course: its sitting and source go; nothing else is touched (its concepts stay global). */
+/** Remove a chat from its course: its sitting and source go; nothing else is touched (its concepts stay global). Book courses survive having 0 sittings. */
 export function ungroupChat(ports: CoursePorts, courseId: string, chatId: string): CourseRecord | null {
 	const course = ports.courseStore.get(courseId);
 	if (!course) return null;
+	const isMember = course.sittings.some((s) => s.chatId === chatId) || course.sources.some((s) => s.chatId === chatId);
+	if (!isMember) return course;
 	const next: CourseRecord = {
 		...course,
 		sittings: course.sittings.filter((s) => s.chatId !== chatId),
@@ -330,7 +336,7 @@ export function ungroupChat(ports: CoursePorts, courseId: string, chatId: string
 		updatedAt: iso(ports),
 	};
 	unlinkChat(ports, chatId);
-	if (next.sittings.length === 0) { ports.courseStore.delete(courseId); return null; }
+	if (next.sittings.length === 0 && !next.book) { ports.courseStore.delete(courseId); return null; }
 	ports.courseStore.save(next);
 	return next;
 }

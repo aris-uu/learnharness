@@ -18,15 +18,15 @@ function createCollection() {
 	return collection;
 }
 
-test("lists exactly the fable, opus, sonnet and haiku aliases", () => {
+test("lists exactly the opus, sonnet, haiku and fable aliases", () => {
 	const models = createCollection().getModels(CLAUDE_CODE_PROVIDER);
 	assert.deepEqual(
 		models.map((m) => m.id),
-		["fable", "opus", "sonnet", "haiku"],
+		["opus", "sonnet", "haiku", "fable"],
 	);
 	assert.deepEqual(
 		models.map((m) => m.name),
-		["Claude Fable", "Claude Opus", "Claude Sonnet", "Claude Haiku"],
+		["Claude Opus", "Claude Sonnet", "Claude Haiku", "Claude Fable"],
 	);
 });
 

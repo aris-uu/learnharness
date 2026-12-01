@@ -10,7 +10,7 @@ import { budgetNodeLimit } from "../../core/session-clock.ts";
 import { COURSE_MAP_SOFT_LIMIT, droppedEvidencedNodes, type CourseStore } from "../../core/course.ts";
 import { ensureCourseForChat, evidencedCourseNodes, saveCourseMap, courseOfChat } from "../../core/course-ops.ts";
 import {
-	CONCEPT_KINDS, newConceptIdProblem, scopeProblems, similarConcepts, withEdges,
+	CONCEPT_KINDS, newConceptIdProblem, sanitizeChecks, scopeProblems, similarConcepts, withEdges,
 	type Concept, type ConceptScopeInput, type MathStore,
 } from "../../core/math-concepts.ts";
 import { storeSnapshot } from "../../core/memory/items.ts";
@@ -71,7 +71,7 @@ const conceptScopeInput = Type.Object({
 	id: Type.String({ description: "The node id (a NEW global concept id)." }),
 	kind: Type.Union(CONCEPT_KINDS.map((k) => Type.Literal(k))),
 	statement: Type.String({ description: "Exactly what is tested: the definition with every clause, the theorem with every hypothesis, or the technique's steps and when it applies." }),
-	checks: Type.Optional(Type.Object({ K: Type.Optional(Type.String()), U: Type.Optional(Type.String()), S: Type.Optional(Type.String()), P: Type.Optional(Type.String()) })),
+	checks: Type.Optional(Type.Object({ K: Type.Optional(Type.String()), U: Type.Optional(Type.String()), S: Type.Optional(Type.String()), P: Type.Optional(Type.String()) }, { additionalProperties: false })),
 	summary: Type.Optional(Type.String()),
 });
 
@@ -295,13 +295,14 @@ export function planConcepts(store: MathStore, tree: PlanTree, scopes: ReadonlyA
 			continue;
 		}
 		const summary = scope.summary ?? node.summary;
+		const checks = sanitizeChecks(scope.checks);
 		created.push({
 			id: node.id,
 			title: node.title,
 			...(summary ? { summary } : {}),
 			kind: scope.kind,
 			statement: scope.statement.trim(),
-			...(scope.checks && Object.keys(scope.checks).length ? { checks: scope.checks } : {}),
+			...(checks ? { checks } : {}),
 			createdAt: now,
 			createdIn: chatId,
 			status: "active",

@@ -20,8 +20,8 @@ export const CONCEPTS_FORMAT = 1;
 export const CONCEPT_KINDS = ["definition", "theorem", "technique", "example", "fact"] as const;
 export type ConceptKind = (typeof CONCEPT_KINDS)[number];
 
-/** A mermaid-safe, descriptive, global slug. */
-export const CONCEPT_ID_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
+/** A mermaid-safe, descriptive, global slug (matches mermaid-plan.ts SLUG_RE). */
+export const CONCEPT_ID_PATTERN = /^[a-z0-9]+([_-][a-z0-9]+)*$/;
 /** Ids too generic to be global: they would collide across topics. */
 const GENERIC_IDS = new Set([
 	"definition", "def", "defn", "theorem", "lemma", "proof", "example", "examples", "held", "retest", "review", "foundations",
@@ -177,18 +177,33 @@ export function isUnverifiedNote(value: unknown): value is UnverifiedNote {
 	return !!r && isStr(r.id) && isStr(r.conceptId) && isStr(r.chatId) && isStr(r.at) && inList(MATH_DIMENSIONS, r.dimension) && isStr(r.note);
 }
 
+/** Keep only valid K/U/S/P keys with non-empty trimmed string values. */
+export function sanitizeChecks(checks: unknown): Partial<Record<MathDimension, string>> | undefined {
+	if (!checks || typeof checks !== "object" || Array.isArray(checks)) return undefined;
+	const entries = Object.entries(checks as Record<string, unknown>)
+		.filter(([k, v]) => inList(MATH_DIMENSIONS, k) && typeof v === "string" && v.trim().length > 0)
+		.map(([k, v]) => [k, (v as string).trim()] as const);
+	return entries.length ? (Object.fromEntries(entries) as Partial<Record<MathDimension, string>>) : undefined;
+}
+
+function isRendering(value: unknown): boolean {
+	const r = value as Record<string, unknown> | null;
+	return !!r && typeof r === "object" && !Array.isArray(r) && isStr(r.itemId) && isStr(r.statement) && isStr(r.label);
+}
+
 function isConcept(value: unknown): value is Concept {
 	const c = value as Record<string, unknown> | null;
 	return !!c && isStr(c.id) && CONCEPT_ID_PATTERN.test(c.id as string) && isStr(c.title) && inList(CONCEPT_KINDS, c.kind) &&
 		isStr(c.statement) && isStr(c.createdAt) && isStr(c.createdIn) && (c.status === "active" || c.status === "retired") &&
 		(c.summary === undefined || isStr(c.summary)) && (c.scopeDraft === undefined || c.scopeDraft === true) &&
 		(c.confusableWith === undefined || (Array.isArray(c.confusableWith) && c.confusableWith.every(isStr))) &&
-		(c.checks === undefined || (typeof c.checks === "object" && Object.entries(c.checks as object).every(([k, v]) => inList(MATH_DIMENSIONS, k) && isStr(v))));
+		(c.checks === undefined || (c.checks !== null && typeof c.checks === "object" && !Array.isArray(c.checks) && Object.entries(c.checks as object).every(([k, v]) => inList(MATH_DIMENSIONS, k) && isStr(v)))) &&
+		(c.renderings === undefined || (c.renderings !== null && typeof c.renderings === "object" && !Array.isArray(c.renderings) && Object.values(c.renderings as object).every(isRendering)));
 }
 
 export function isConceptGraph(value: unknown): value is ConceptGraph {
 	const g = value as Partial<ConceptGraph> | null;
-	return !!g && g.format === CONCEPTS_FORMAT && !!g.concepts && typeof g.concepts === "object" &&
+	return !!g && g.format === CONCEPTS_FORMAT && !!g.concepts && typeof g.concepts === "object" && !Array.isArray(g.concepts) &&
 		Object.entries(g.concepts).every(([id, c]) => isConcept(c) && c.id === id) &&
 		Array.isArray(g.edges) && g.edges.every((e) => isStr(e?.from) && isStr(e?.to) && isStr(e?.addedIn));
 }
@@ -336,9 +351,10 @@ export const dependentsOf = (graph: ConceptGraph, id: string) => graph.edges.fil
 
 /**
  * Merge concept `from` into `into` in the graph: edges are re-pointed (self
- * loops and duplicates dropped), confusable lists rewritten, `from` deleted.
- * The kept concept keeps its own scope. The attempt log, chat trees and
- * course maps are rewritten by the caller (server/concepts.ts).
+ * loops, duplicates and cycle-closing edges dropped), confusable lists and
+ * book renderings merged, `from` deleted. The kept concept keeps its own
+ * scope. The attempt log, chat trees and course maps are rewritten by the
+ * caller (server/concepts.ts).
  */
 export function mergeInGraph(graph: ConceptGraph, from: string, into: string): ConceptGraph {
 	if (from === into) return graph;
@@ -349,16 +365,36 @@ export function mergeInGraph(graph: ConceptGraph, from: string, into: string): C
 		concepts[id] = confusable ? { ...c, confusableWith: [...new Set(confusable)] } : c;
 	}
 	const fromConcept = graph.concepts[from];
-	if (fromConcept?.confusableWith?.length && concepts[into]) {
-		const merged = [...new Set([...(concepts[into]!.confusableWith ?? []), ...fromConcept.confusableWith])].filter((x) => x !== into && x !== from);
-		concepts[into] = { ...concepts[into]!, ...(merged.length ? { confusableWith: merged } : {}) };
+	if (fromConcept && concepts[into]) {
+		let mergedInto = concepts[into]!;
+		if (fromConcept.confusableWith?.length) {
+			const merged = [...new Set([...(mergedInto.confusableWith ?? []), ...fromConcept.confusableWith])].filter((x) => x !== into && x !== from);
+			mergedInto = { ...mergedInto, ...(merged.length ? { confusableWith: merged } : {}) };
+		}
+		if (fromConcept.renderings && Object.keys(fromConcept.renderings).length) {
+			mergedInto = { ...mergedInto, renderings: { ...fromConcept.renderings, ...(mergedInto.renderings ?? {}) } };
+		}
+		concepts[into] = mergedInto;
 	}
 	const seen = new Set<string>();
+	const out = new Map<string, Set<string>>();
+	const reaches = (start: string, target: string) => {
+		const stack = [start], visited = new Set<string>();
+		while (stack.length) {
+			const at = stack.pop()!;
+			if (at === target) return true;
+			if (visited.has(at)) continue;
+			visited.add(at);
+			for (const n of out.get(at) ?? []) stack.push(n);
+		}
+		return false;
+	};
 	const edges: ConceptEdge[] = [];
 	for (const e of graph.edges) {
 		const f = e.from === from ? into : e.from, t = e.to === from ? into : e.to;
-		if (f === t || seen.has(`${f}>${t}`)) continue;
+		if (f === t || seen.has(`${f}>${t}`) || reaches(t, f)) continue;
 		seen.add(`${f}>${t}`);
+		(out.get(f) ?? out.set(f, new Set()).get(f)!).add(t);
 		edges.push({ ...e, from: f, to: t });
 	}
 	return { ...graph, concepts, edges };

@@ -1,7 +1,8 @@
 import { notFound } from "next/navigation";
 import { Chat } from "@/components/chat";
+import { BookMathMacros } from "@/components/math-macros";
 import { slotsConfigured } from "@/src/core";
-import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, turnFailure } from "@/src/server";
+import { chatBookLocation, compactionInFlight, getChat, isTurnRunning, readSettingsRecord, turnFailure } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -19,7 +20,8 @@ export default async function ChatPage({
 	// over the settings record, server-read — the same gate home/new read. The
 	// server's 503 stays the truth; this only decides whether the pill rides.
 	const record = readSettingsRecord();
-	return (
+	const bookId = chatBookLocation(chat.id)?.bookId;
+	const chatEl = (
 		<Chat
 			key={chat.id}
 			chatId={chat.id}
@@ -39,4 +41,5 @@ export default async function ChatPage({
 			initiallyCompacting={compactionInFlight(chat.id)}
 		/>
 	);
+	return bookId ? <BookMathMacros bookId={bookId}>{chatEl}</BookMathMacros> : chatEl;
 }

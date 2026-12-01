@@ -165,7 +165,16 @@ export function notationProblems(value: unknown): string[] {
 		if (!s || !isStr(s.latex) || !isStr(s.meaning)) problems.push(`notation.json: symbols[${i}] needs latex and meaning.`);
 		if (s?.notThis && !(Array.isArray(s.notThis) && s.notThis.every(isStr))) problems.push(`notation.json: symbols[${i}].notThis must be a list of strings.`);
 	});
-	if (n.macros && (typeof n.macros !== "object" || !Object.values(n.macros).every(isStr))) problems.push("notation.json: macros must map names to strings.");
+	if (n.macros !== undefined) {
+		if (!n.macros || typeof n.macros !== "object" || Array.isArray(n.macros)) {
+			problems.push("notation.json: macros must be an object mapping \\command names to strings.");
+		} else {
+			for (const [k, v] of Object.entries(n.macros)) {
+				if (!/^\\[A-Za-z@]+$/.test(k)) problems.push(`notation.json: macro key "${k}" must be a TeX control sequence starting with \\ (letters/@ only).`);
+				if (!isStr(v)) problems.push(`notation.json: macro "${k}" value must be a string.`);
+			}
+		}
+	}
 	return problems;
 }
 

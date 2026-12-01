@@ -19,7 +19,7 @@ import {
 	type MathEvidence,
 } from "../../core/math-evidence.ts";
 import {
-	CONCEPT_KINDS, conceptBrief, linkConfusable, scopeProblems, searchConcepts,
+	CONCEPT_KINDS, conceptBrief, linkConfusable, sanitizeChecks, scopeProblems, searchConcepts,
 	type Attempt, type Concept, type MathStore,
 } from "../../core/math-concepts.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
@@ -60,7 +60,7 @@ const updateConceptInput = Type.Object({
 	statement: Type.Optional(Type.String({ minLength: 1, description: "Exactly what is tested: the definition with every clause, the theorem with every hypothesis, or the technique's steps and when it applies. One concept = one testable unit." })),
 	checks: Type.Optional(Type.Object({
 		K: Type.Optional(Type.String()), U: Type.Optional(Type.String()), S: Type.Optional(Type.String()), P: Type.Optional(Type.String()),
-	}, { description: "Per dimension, what a question on it must make the learner produce." })),
+	}, { additionalProperties: false, description: "Per dimension, what a question on it must make the learner produce." })),
 	confusableWith: Type.Optional(Type.Array(Type.String(), { description: "Concept ids the learner easily mixes up with this one. Consolidation studies them together." })),
 });
 
@@ -81,9 +81,11 @@ export function requireConcealedAnswer(tool: AgentTool<any>): AgentTool<any> {
  *  (bare tests): the sitting's transcript is the only evidence. */
 export type MathToolContext = Pick<PlanToolContext, "chatId" | "chatStore"> & { mathStore?: MathStore; weightsStore?: FsrsWeightsStore };
 
-/** Solid on the global record and still fresh: a prerequisite that needs no work here. */
+/** Solid on the global record, still fresh, and latest schedule-moving check did not fail (rating >= 2). */
 export function establishedGlobally(item: MemoryItemSnapshot | undefined): boolean {
-	return !!item && item.mastery === "solid" && !!item.state && item.retrievability >= DEFAULT_DESIRED_RETENTION;
+	if (!item || item.mastery !== "solid" || !item.state || item.retrievability < DEFAULT_DESIRED_RETENTION) return false;
+	const latest = [...item.events].reverse().find((e) => e.kind === "seed" || e.kind === "review" || e.kind === "implicit");
+	return !latest || latest.rating >= 2;
 }
 
 const searchEvidenceInput = Type.Object({
@@ -205,6 +207,9 @@ export function mathTeacherTools(ctx: MathToolContext) {
 			if (!tree?.nodes.some((node) => node.id === entry.nodeId)) {
 				return invalidInputResult(RECORD_EVIDENCE_TOOL, [`nodeId "${entry.nodeId}" matches no node in this session's plan map.`]);
 			}
+			if (ctx.mathStore && !ctx.mathStore.graph().concepts[entry.nodeId]) {
+				return invalidInputResult(RECORD_EVIDENCE_TOOL, [`"${entry.nodeId}" is not a registered global math concept (this map may have been created before math mode was enabled). Call plan_init with descriptive concept scopes first.`]);
+			}
 			const questions = answeredWrittenQuestions(messages);
 			if (entry.probeAnswer !== undefined && !questions.has(entry.probeAnswer)) {
 				return invalidInputResult(RECORD_EVIDENCE_TOOL, [`probeAnswer "${entry.probeAnswer}" is not an answered written question (explain or recall) in this session.\n${describeWrittenQuestions(questions)}`]);
@@ -282,6 +287,9 @@ export function updateConceptTool(ctx: MathToolContext & { mathStore: MathStore 
 			const graph = ctx.mathStore.graph();
 			const concept = graph.concepts[input.conceptId];
 			if (!concept) return invalidInputResult(UPDATE_CONCEPT_TOOL, [`No concept "${input.conceptId}". Use a node id of this plan or an id from search_evidence.`]);
+			if (input.title !== undefined && !input.title.trim()) {
+				return invalidInputResult(UPDATE_CONCEPT_TOOL, ["title must not be empty."]);
+			}
 			const next: Concept = {
 				...concept,
 				...(input.title ? { title: input.title.trim() } : {}),
@@ -289,8 +297,8 @@ export function updateConceptTool(ctx: MathToolContext & { mathStore: MathStore 
 				...(input.statement ? { statement: input.statement.trim() } : {}),
 			};
 			if (input.checks) {
-				const checks = Object.fromEntries(Object.entries(input.checks).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => [k, (v as string).trim()]));
-				if (Object.keys(checks).length) next.checks = { ...(concept.checks ?? {}), ...checks };
+				const checks = sanitizeChecks(input.checks);
+				if (checks) next.checks = { ...(concept.checks ?? {}), ...checks };
 			}
 			if (input.confusableWith) {
 				const unknown = input.confusableWith.filter((id) => !graph.concepts[id] || id === concept.id);

@@ -8,6 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PATHS } from "../../config.ts";
+import { writeFileAtomicSync } from "./atomic-write.ts";
 import { BOOK_ID_PATTERN, leafSections, manifestProblems, notationProblems, parseSolutions, type BookManifest, type BookNotation, type BookPack, type BookStore } from "../core/book.ts";
 
 export interface BookDirContents {
@@ -96,7 +97,7 @@ export function createBookStore(root: string): BookStore & { dir(id: string): st
 		const pack: BookPack | null = ok
 			? { manifest: read.manifest as BookManifest, notation: read.notation as BookNotation, sections: read.sections, checked: read.checked, ...(solutions.size ? { solutions } : {}), ...(pdfPath ? { pdfPath } : {}) }
 			: null;
-		if (!ok) console.error(`[books] ${id} is not a readable pack: ${[...read.problems, ...manifestProblems(read.manifest)].join("; ") || "id mismatch"}`);
+		if (!ok) console.error(`[books] ${id} is not a readable pack: ${[...read.problems, ...manifestProblems(read.manifest), ...notationProblems(read.notation)].join("; ") || "id mismatch"}`);
 		cache.set(id, { signature: sig, pack });
 		return pack;
 	};
@@ -112,15 +113,13 @@ export function createBookStore(root: string): BookStore & { dir(id: string): st
 				else current.delete(item);
 			}
 			const file = path.join(at, "review.json");
-			const tmp = `${file}.tmp`;
-			fs.writeFileSync(/* turbopackIgnore: true */ tmp, JSON.stringify({ checked: [...current].sort() }, null, 2) + "\n");
-			fs.renameSync(/* turbopackIgnore: true */ tmp, file);
+			writeFileAtomicSync(file, JSON.stringify({ checked: [...current].sort() }, null, 2) + "\n", { allowInPlaceFallback: true });
 			cache.delete(id);
 		},
 		list() {
 			let names: string[];
 			try { names = fs.readdirSync(/* turbopackIgnore: true */ root); } catch { return []; }
-			return names.filter((n) => BOOK_ID_PATTERN.test(n)).flatMap((n) => {
+			return names.filter((n) => BOOK_ID_PATTERN.test(n)).sort().flatMap((n) => {
 				const pack = get(n);
 				return pack ? [{ id: n, title: pack.manifest.title, authors: pack.manifest.authors, sections: pack.sections.size }] : [];
 			});

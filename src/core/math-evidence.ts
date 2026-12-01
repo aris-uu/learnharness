@@ -184,13 +184,13 @@ function isCredited(entry: MathEvidence): boolean {
 	return (entry.outcome === "correct" || entry.outcome === "correct_slow") && entry.hints <= 1;
 }
 
-/** Solid needs recall plus one deeper dimension; the latest miss reopens a node. */
+/** Solid needs recall plus one deeper dimension, and the latest attempt must be credited (incorrect, partial, or 2+ hints reopen the node). */
 export function nodeStatus(nodeId: string, evidence: readonly MathEvidence[]): MathNodeStatus {
 	const entries = evidence.filter((entry) => entry.nodeId === nodeId);
 	const latest = entries.at(-1);
 	if (!latest) return "none";
 	if (latest.outcome === "learner_override") return "skipped";
-	if (latest.outcome === "incorrect") return "in_progress";
+	if (!isCredited(latest)) return "in_progress";
 	const credited = new Set(entries.filter(isCredited).map((entry) => entry.dimension));
 	return credited.has("K") && (credited.has("U") || credited.has("S") || credited.has("P")) ? "solid" : "in_progress";
 }

@@ -89,6 +89,8 @@ export function derivePlanStatuses(tree: PlanTree, messages: readonly PartsCarri
 		for (const part of m.parts) {
 			// Either quizzing tool (quiz/explain) tags position — the mechanic
 			// is a settings switch; the fold recognizes both (owner 2026-09-27).
+			// Refused calls (e.g. mastery gate rejection or invalid args) never move position.
+			if (part.state === "output-error") continue;
 			const snapshot = posedPluginQuestionOfPart(part);
 			if (part.pluginQuestion !== undefined ? snapshot?.variant !== "teach" : part.type !== "tool-quiz" && part.type !== "tool-explain") continue;
 			const nodeId = ((snapshot?.input ?? part.input) as { nodeId?: unknown } | undefined)?.nodeId;
@@ -132,18 +134,26 @@ import type { LhMessage } from "../native-messages.ts";
 import { posedPluginQuestionOfPart } from "../tool-parts.ts";
 import { readPluginQuestionMessageAnnotation } from "../plugin-questions.ts";
 
-/** The same derivation over the NATIVE record: quiz CALLS only (any state —
- *  a dangling call still moves position; results feed nothing). */
+/** The same derivation over the NATIVE record: non-errored quiz/explain CALLS only
+ *  (a dangling call still moves position; refused tool calls never move position). */
 export function derivePlanStatusesLh(tree: PlanTree, messages: readonly LhMessage[]): DerivedPlanStatuses {
 	const ids = new Set(tree.nodes.map((n) => n.id));
+	const errorCallIds = new Set<string>();
+	for (const m of messages) {
+		const raw = m as { role?: string; isError?: boolean; toolCallId?: string };
+		if (raw.role === "toolResult" && raw.isError === true && typeof raw.toolCallId === "string") {
+			errorCallIds.add(raw.toolCallId);
+		}
+	}
 	const runs: string[] = [];
 	for (const m of messages) {
 		if ((m as { role?: string }).role !== "assistant") continue;
 		const content = (m as { content?: unknown }).content;
 		if (!Array.isArray(content)) continue;
-		for (const [contentIndex, block] of (content as Array<{ type?: string; name?: string; arguments?: unknown }>).entries()) {
+		for (const [contentIndex, block] of (content as Array<{ type?: string; id?: string; name?: string; arguments?: unknown }>).entries()) {
 			const annotation = readPluginQuestionMessageAnnotation(m, contentIndex);
 			if (block.type !== "toolCall") continue;
+			if (typeof block.id === "string" && errorCallIds.has(block.id)) continue;
 			if (annotation.status !== "absent" ? annotation.status !== "posed" || annotation.snapshot.variant !== "teach" : block.name !== "quiz" && block.name !== "explain") continue;
 			const input = annotation.status === "posed" ? annotation.snapshot.input : block.arguments;
 			const nodeId = (input as { nodeId?: unknown } | undefined)?.nodeId;

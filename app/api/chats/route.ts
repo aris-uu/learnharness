@@ -1,5 +1,5 @@
 import { chainsForSelection, formatChainLine, isTimeboxOption } from "@/src/core";
-import { newGraphContextMessage, type GraphContextPick } from "@/src/core";
+import { newGraphContextMessage, type ChatSettings, type GraphContextPick } from "@/src/core";
 import { checkBookPractice, compactionInFlight, continueCourse, createChat, joinCourseSitting, isTurnRunning, listChats, nextReviewTitle, readSettingsRecord, stores, titleFromPrompt } from "@/src/server";
 
 import type { ChatListItem } from "@/src/core";
@@ -40,7 +40,6 @@ export async function POST(req: Request) {
 	}
 	const practiceTitle = bookPractice ? `Practice ${bookPractice.sections.map((s) => `§${s}`).join(", ")} · ${stores.courseStore.get(bookPractice.courseId)?.title ?? "book"}` : null;
 	const chat = createChat(kind === "review" ? reviewName : practiceTitle ?? titleFromPrompt(title || "Untitled session"), kind);
-	if (bookPractice) stores.chatStore.saveSettings(chat.id, { ...stores.chatStore.getChat(chat.id)?.settings, bookPractice });
 	// PER-SESSION MODELS (owner, 2026-09-28): a session owns its model +
 	// thinking level from birth — stamped verbatim from the STRONG slot,
 	// the new-session default. From here the strong slot never reaches
@@ -48,36 +47,32 @@ export async function POST(req: Request) {
 	// (PUT /api/chats/:id/settings). No strong slot configured (fresh BYOK
 	// boot) → no stamp; the turn gate's 503 models_not_configured envelope
 	// refuses honestly until the setup flow fills the slot.
+	const settings: ChatSettings = {};
 	const strong = readSettingsRecord()?.models?.strong;
 	if (strong?.model) {
-		stores.chatStore.saveSettings(chat.id, {
-			model: { provider: strong.model.provider, id: strong.model.id },
-			thinkingLevel: strong.thinkingLevel,
-		});
+		settings.model = { provider: strong.model.provider, id: strong.model.id };
+		settings.thinkingLevel = strong.thinkingLevel;
 	}
-	if (kind === undefined && body.profile === "math") {
-		stores.chatStore.saveSettings(chat.id, { ...stores.chatStore.getChat(chat.id)?.settings, profile: "math" });
-	}
+	if (bookPractice) settings.bookPractice = bookPractice;
+	if (kind === undefined && body.profile === "math") settings.profile = "math";
 	// Time-boxed sittings and consolidation (2026-11-20): stamped at birth.
-	if (kind !== "practice" && isTimeboxOption(body.timeboxMin)) {
-		stores.chatStore.saveSettings(chat.id, { ...stores.chatStore.getChat(chat.id)?.settings, timeboxMin: body.timeboxMin });
-	}
+	if (kind !== "practice" && isTimeboxOption(body.timeboxMin)) settings.timeboxMin = body.timeboxMin;
 	// Courses (docs/course-plans-plan.md §5): "Start next sitting" from a
-	// course page names the course; it continues from its latest sitting.
+	// course page names the course; it continues from its latest existing sitting.
 	const joining = kind === undefined && typeof body.continuesFrom !== "string" && typeof body.courseId === "string" ? stores.courseStore.get(body.courseId) : null;
 	if (joining) {
-		const last = joining.sittings.at(-1)?.chatId;
+		const last = [...joining.sittings].reverse().find((s) => stores.chatStore.getChat(s.chatId))?.chatId;
 		if (last) body.continuesFrom = last;
-		// A book course is math only (book-courses-plan.md §11.8): its node ids are global concepts.
-		if (joining.book && kind === undefined) stores.chatStore.saveSettings(chat.id, { ...stores.chatStore.getChat(chat.id)?.settings, profile: "math" });
 	}
-	if (typeof body.continuesFrom === "string" && stores.chatStore.getChat(body.continuesFrom)) {
-		const current = stores.chatStore.getChat(chat.id)?.settings;
-		stores.chatStore.saveSettings(chat.id, { ...current, timebox: { ...current?.timebox, continuesFrom: body.continuesFrom } });
+	const continuesChat = typeof body.continuesFrom === "string" ? stores.chatStore.getChat(body.continuesFrom) : null;
+	const continuingCourse = joining ?? (continuesChat?.settings?.courseId ? stores.courseStore.get(continuesChat.settings.courseId) : null);
+	// A book course is math only (book-courses-plan.md §11.8): its node ids are global concepts.
+	if (kind === undefined && continuingCourse?.book) settings.profile = "math";
+	if (continuesChat && typeof body.continuesFrom === "string") {
+		settings.timebox = { ...settings.timebox, continuesFrom: body.continuesFrom };
 	}
-	if (consolidate) {
-		stores.chatStore.saveSettings(chat.id, { ...stores.chatStore.getChat(chat.id)?.settings, consolidate: true });
-	}
+	if (consolidate) settings.consolidate = true;
+	if (Object.keys(settings).length > 0) stores.chatStore.saveSettings(chat.id, settings);
 	// The session's map context (owner, 2026-10-04): the picked
 	// propositions ride the CREATION — message[0] is a graph-context
 	// marker (a separate custom message BEFORE the learner's first user
@@ -108,11 +103,11 @@ export async function POST(req: Request) {
 	// The new chat joins the earlier sitting's course (created on demand):
 	// the course map, sources and digest reach it through the seed.
 	let courseId: string | undefined;
-	if (kind === undefined && typeof body.continuesFrom === "string" && stores.chatStore.getChat(body.continuesFrom)) {
+	if (kind === undefined && continuesChat && typeof body.continuesFrom === "string") {
 		try { courseId = continueCourse(chat.id, body.continuesFrom)?.id; }
 		catch (error) { console.error(`[course] continue failed for ${chat.id}:`, error); }
-	} else if (kind === undefined && joining && !joining.sittings.length) {
-		// The first sitting of a course made from a book has no earlier chat to continue.
+	} else if (kind === undefined && joining) {
+		// The first sitting of a course made from a book (or after all prior sittings were deleted) has no earlier chat to continue.
 		try { courseId = joinCourseSitting(chat.id, joining.id)?.id; }
 		catch (error) { console.error(`[course] join failed for ${chat.id}:`, error); }
 	}

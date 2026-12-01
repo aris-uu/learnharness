@@ -10,6 +10,8 @@ import { clearTurnFailure } from "./turn-runs.ts";
 import { discardChatDeliveries } from "./jobs.ts";
 import { sideChats } from "./side-chat.ts";
 import { referencedConcepts } from "./concepts.ts";
+import { coursePorts } from "./courses.ts";
+import { ungroupChat } from "../core/course-ops.ts";
 
 /**
  * Server-side chat entries for the transport layer (app/api/chats*,
@@ -175,9 +177,16 @@ function finishChatDeletion(chatId: string, mode: ChatDeleteMode): Extract<ChatD
 
 function finishChatRecordDeletion(chatId: string): number {
 	const jobsRemoved = stores.jobStore.deleteJobsForChat(chatId);
-	// The chat's attempts go from the global math record, and the concepts only it created.
-	stores.mathStore.removeChat(chatId, referencedConcepts(chatId));
 	if (stores.chatStore.deleteChat(chatId)) {
+		// Remove the deleted sitting from any course (book courses survive having 0 sittings).
+		const ports = coursePorts();
+		for (const course of stores.courseStore.list()) {
+			if (course.sittings.some((s) => s.chatId === chatId) || course.sources.some((s) => s.chatId === chatId)) {
+				ungroupChat(ports, course.id, chatId);
+			}
+		}
+		// The chat's attempts go from the global math record, and the concepts only it created.
+		stores.mathStore.removeChat(chatId, referencedConcepts(chatId));
 		discardChatDeliveries(chatId);
 		clearTurnFailure(chatId);
 		sideChats.stopAll(chatId); // a running side answer has nowhere left to land

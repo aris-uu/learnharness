@@ -77,6 +77,7 @@ export function createMathStore(dir: string): MathStore & { logMerge(entry: Reco
 		},
 		graph,
 		saveGraph(next) {
+			if (!isConceptGraph(next)) throw new Error(`Refusing to write an invalid concept graph to ${files.concepts}.`);
 			fs.mkdirSync(dir, { recursive: true });
 			writeFileAtomicSync(files.concepts, JSON.stringify(next, null, "\t"));
 		},
@@ -89,8 +90,22 @@ export function createMathStore(dir: string): MathStore & { logMerge(entry: Reco
 		unverified,
 		rewriteConcept(from, into) {
 			let changed = 0;
-			const rows = attempts().map((a) => (a.conceptId === from ? (changed++, { ...a, conceptId: into }) : a));
-			if (changed) writeLines(files.attempts, rows);
+			let touched = false;
+			const rows = attempts().map((a) => {
+				const conceptId = a.conceptId === from ? into : a.conceptId;
+				const nextPair = a.pairWith === from ? into : a.pairWith;
+				const nextConfused = a.confusedWith === from ? into : a.confusedWith;
+				const pairWith = nextPair && nextPair !== conceptId ? nextPair : undefined;
+				const confusedWith = nextConfused && nextConfused !== conceptId ? nextConfused : undefined;
+				if (conceptId === a.conceptId && pairWith === a.pairWith && confusedWith === a.confusedWith) return a;
+				touched = true;
+				if (a.conceptId === from) changed++;
+				const next = { ...a, conceptId };
+				if (pairWith !== undefined) next.pairWith = pairWith; else delete next.pairWith;
+				if (confusedWith !== undefined) next.confusedWith = confusedWith; else delete next.confusedWith;
+				return next;
+			});
+			if (touched) writeLines(files.attempts, rows);
 			const notes = unverified();
 			if (notes.some((n) => n.conceptId === from)) writeLines(files.unverified, notes.map((n) => (n.conceptId === from ? { ...n, conceptId: into } : n)));
 			return changed;
@@ -104,13 +119,29 @@ export function createMathStore(dir: string): MathStore & { logMerge(entry: Reco
 			if (keptNotes.length !== notes.length) writeLines(files.unverified, keptNotes);
 			// Concepts that chat created and nothing else touches go too.
 			const g = graph();
-			const used = new Set([...kept.map((a) => a.conceptId), ...keptNotes.map((n) => n.conceptId)]);
+			const used = new Set<string>();
+			for (const a of kept) {
+				used.add(a.conceptId);
+				if (a.confusedWith) used.add(a.confusedWith);
+				if (a.pairWith) used.add(a.pairWith);
+			}
+			for (const n of keptNotes) used.add(n.conceptId);
 			const orphans = Object.values(g.concepts).filter((c) => c.createdIn === chatId && !used.has(c.id) && !stillReferenced.has(c.id) && !g.edges.some((e) => e.addedIn !== chatId && (e.from === c.id || e.to === c.id)));
-			if (orphans.length || g.edges.some((e) => e.addedIn === chatId)) {
+			if (orphans.length) {
 				const gone = new Set(orphans.map((c) => c.id));
-				const concepts = Object.fromEntries(Object.entries(g.concepts).filter(([id]) => !gone.has(id)));
+				const concepts = Object.fromEntries(
+					Object.entries(g.concepts)
+						.filter(([id]) => !gone.has(id))
+						.map(([id, c]) => {
+							if (!c.confusableWith?.some((x) => gone.has(x))) return [id, c] as const;
+							const filtered = c.confusableWith.filter((x) => !gone.has(x));
+							const next = { ...c };
+							if (filtered.length) next.confusableWith = filtered; else delete next.confusableWith;
+							return [id, next] as const;
+						}),
+				);
 				const edges = g.edges.filter((e) => !gone.has(e.from) && !gone.has(e.to));
-				if (gone.size || edges.length !== g.edges.length) writeFileAtomicSync(files.concepts, JSON.stringify({ ...g, concepts, edges }, null, "\t"));
+				writeFileAtomicSync(files.concepts, JSON.stringify({ ...g, concepts, edges }, null, "\t"));
 			}
 			return rows.length - kept.length;
 		},
