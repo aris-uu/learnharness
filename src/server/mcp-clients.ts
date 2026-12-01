@@ -39,8 +39,10 @@ export type McpTransportFactory = (server: McpServerSettings, secrets: McpServer
 interface Connection {
 	key: string;
 	ready: Promise<{ client: Client; tools: McpTool[] }>;
+	transport?: Transport;
 	client?: Client;
 	tools: McpTool[];
+	toolsLoaded: boolean;
 	stderr?: () => string;
 	error?: string;
 	closed: boolean;
@@ -99,19 +101,38 @@ export function toNativeContent(content: readonly McpContent[] | undefined, stru
 	return out;
 }
 
+const MAX_TOOL_PAGES = 20;
+
+async function listAllTools(client: Client): Promise<McpTool[]> {
+	const all: McpTool[] = [];
+	let cursor: string | undefined;
+	for (let page = 0; page < MAX_TOOL_PAGES; page++) {
+		const listed = await withTimeout(client.listTools(cursor ? { cursor } : undefined), CONNECT_TIMEOUT_MS, "listing tools timed out");
+		all.push(...listed.tools);
+		if (!listed.nextCursor || listed.nextCursor === cursor) break;
+		cursor = listed.nextCursor;
+	}
+	return all;
+}
+
 export function createMcpPool(transportFor: McpTransportFactory = defaultTransportFactory) {
 	const connections = new Map<string, Connection>();
 
-	const close = (id: string) => {
+	const close = (id: string): Promise<void> => {
 		const conn = connections.get(id);
-		if (!conn) return;
+		if (!conn) return Promise.resolve();
 		connections.delete(id);
 		conn.closed = true;
-		void conn.ready.then(({ client }) => client.close()).catch(() => {});
+		const client = conn.client;
+		const transport = conn.transport;
+		if (client) return client.close().catch(() => {});
+		const abortTransport = transport ? Promise.resolve(transport.close()).catch(() => {}) : Promise.resolve();
+		const settleReady = conn.ready.then(({ client: readyClient }) => readyClient.close()).catch(() => {});
+		return Promise.allSettled([abortTransport, settleReady]).then(() => {});
 	};
 
 	const connect = (server: McpServerSettings, secrets: McpServerSecrets, key: string): Connection => {
-		const conn: Connection = { key, tools: [], closed: false, ready: undefined as never };
+		const conn: Connection = { key, tools: [], toolsLoaded: false, closed: false, ready: undefined as never };
 		conn.ready = (async () => {
 			let client: Client | undefined;
 			let stderr: (() => string) | undefined;
@@ -119,19 +140,30 @@ export function createMcpPool(transportFor: McpTransportFactory = defaultTranspo
 				const made = transportFor(server, secrets);
 				stderr = made.stderr;
 				conn.stderr = stderr;
+				conn.transport = made.transport;
 				const live = new Client({ name: "learnharness", version: packageJson.version });
 				client = live;
 				await withTimeout(live.connect(made.transport), CONNECT_TIMEOUT_MS, `connecting timed out after ${CONNECT_TIMEOUT_MS / 1000}s`);
-				const listed = await withTimeout(live.listTools(), CONNECT_TIMEOUT_MS, "listing tools timed out");
+				if (conn.closed) {
+					await live.close().catch(() => {});
+					throw new Error("connection closed");
+				}
+				const tools = await listAllTools(live);
+				if (conn.closed) {
+					await live.close().catch(() => {});
+					throw new Error("connection closed");
+				}
 				conn.client = live;
-				conn.tools = listed.tools;
+				conn.tools = tools;
+				conn.toolsLoaded = true;
 				live.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
-					try { conn.tools = (await live.listTools()).tools; }
+					if (conn.closed) return;
+					try { conn.tools = await listAllTools(live); }
 					catch (error) { console.error(`[mcp] ${server.name}: refreshing tools failed:`, error); }
 				});
 				// A closed connection (server exit, network loss) is dropped so the next use reconnects.
 				live.onclose = () => { if (connections.get(server.id) === conn && !conn.closed) connections.delete(server.id); };
-				return { client: live, tools: listed.tools };
+				return { client: live, tools };
 			} catch (error) {
 				const tail = stderr?.();
 				conn.error = tail ? `${errorText(error)}\n${tail}` : errorText(error);
@@ -194,38 +226,46 @@ export function createMcpPool(transportFor: McpTransportFactory = defaultTranspo
 	return {
 		reconcile,
 
-		/** Every enabled server's tools, grouped by the agents each is ticked for. */
-		async toolsByAgent(servers: readonly McpServerSettings[], secrets: Record<string, McpServerSecrets>, reserved: ReadonlySet<string> = new Set()) {
+		/** Every enabled server's tools, grouped by the agents each is ticked for (optionally scoped to one activeAgent). */
+		async toolsByAgent(
+			servers: readonly McpServerSettings[],
+			secrets: Record<string, McpServerSecrets>,
+			reserved: ReadonlySet<string> = new Set(),
+			activeAgent?: McpAgent,
+		) {
 			reconcile(servers, secrets);
 			const byAgent = Object.fromEntries(MCP_AGENTS.map((agent) => [agent, [] as AgentTool<any>[]])) as Record<McpAgent, AgentTool<any>[]>;
-			const wanted = servers.filter((s) => s.enabled && s.agents.length > 0);
+			const wanted = servers.filter((s) => s.enabled && s.agents.length > 0 && (!activeAgent || s.agents.includes(activeAgent)));
 			const settled = await Promise.all(wanted.map(async (server) => {
 				const conn = ensure(server, secrets[server.id] ?? {});
-				try { await conn.ready; return { server, conn }; }
+				try { await conn.ready; return conn.closed ? null : { server, conn }; }
 				catch (error) { console.error(`[mcp] ${server.name}: ${errorText(error)}`); return null; }
 			}));
-			const taken = new Set(reserved);
+			const takenByAgent = Object.fromEntries(MCP_AGENTS.map((agent) => [agent, new Set(reserved)])) as Record<McpAgent, Set<string>>;
 			for (const entry of settled) {
-				if (!entry) continue;
-				const tools: AgentTool<any>[] = [];
-				for (const tool of entry.conn.tools) {
-					const native = toolFor(entry.server, entry.conn, tool);
-					if (taken.has(native.name)) { console.warn(`[mcp] ${entry.server.name}: skipping "${tool.name}", its name ${native.name} is taken`); continue; }
-					taken.add(native.name);
-					tools.push(native);
+				if (!entry || entry.conn.closed) continue;
+				const targetAgents = activeAgent ? [activeAgent] : entry.server.agents;
+				for (const agent of targetAgents) {
+					const taken = takenByAgent[agent];
+					for (const tool of entry.conn.tools) {
+						const native = toolFor(entry.server, entry.conn, tool);
+						if (taken.has(native.name)) { console.warn(`[mcp] ${entry.server.name}: skipping "${tool.name}" on ${agent}, its name ${native.name} is taken`); continue; }
+						taken.add(native.name);
+						byAgent[agent].push(native);
+					}
 				}
-				for (const agent of entry.server.agents) byAgent[agent].push(...tools);
 			}
 			return byAgent;
 		},
 
 		/** The settings page's view of one server; connects it when enabled. */
 		async status(server: McpServerSettings, secrets: McpServerSecrets): Promise<McpServerStatus> {
-			if (!server.enabled) { close(server.id); return { state: "disabled" }; }
+			if (!server.enabled) { void close(server.id); return { state: "disabled" }; }
 			const conn = ensure(server, secrets);
 			try {
 				const { tools } = await conn.ready;
-				return { state: "connected", tools: (conn.tools.length ? conn.tools : tools).map((t) => ({ name: mcpToolName(server.name, t.name), ...(t.description ? { description: t.description } : {}) })) };
+				const current = conn.toolsLoaded ? conn.tools : tools;
+				return { state: "connected", tools: current.map((t) => ({ name: mcpToolName(server.name, t.name), ...(t.description ? { description: t.description } : {}) })) };
 			} catch (error) {
 				return { state: "error", error: errorText(error) };
 			}
@@ -233,18 +273,25 @@ export function createMcpPool(transportFor: McpTransportFactory = defaultTranspo
 
 		close,
 		async closeAll() {
-			for (const id of [...connections.keys()]) close(id);
+			await Promise.allSettled([...connections.keys()].map((id) => close(id)));
 		},
 	};
 }
 
 export type McpPool = ReturnType<typeof createMcpPool>;
 
-interface McpGlobal { __lhMcpPool?: McpPool }
+interface McpGlobal { __lhMcpPool?: McpPool; __lhMcpShutdownHooked?: boolean }
 
 /** The process-global pool every route module shares. */
 export function mcpPool(): McpPool {
 	const global = globalThis as typeof globalThis & McpGlobal;
 	global.__lhMcpPool ??= createMcpPool();
+	if (!global.__lhMcpShutdownHooked && process.env.NODE_ENV !== "test") {
+		global.__lhMcpShutdownHooked = true;
+		const cleanup = () => { void global.__lhMcpPool?.closeAll(); };
+		process.once("beforeExit", cleanup);
+		process.once("SIGINT", cleanup);
+		process.once("SIGTERM", cleanup);
+	}
 	return global.__lhMcpPool;
 }

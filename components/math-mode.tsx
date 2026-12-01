@@ -166,13 +166,18 @@ export function DraftTimeboxSelect() {
 
 /** The sitting's settings, refetched as the record grows (goals and the close are written by tools). */
 export function useSittingState(chatId: string, revision: number) {
-	const [state, setState] = useState<(TimeboxState & { timeboxMin?: number }) | null>(null);
+	const [state, setState] = useState<(TimeboxState & { timeboxMin?: number; consolidate?: boolean }) | null>(null);
 	useEffect(() => {
 		let live = true;
 		fetch(`/api/chats/${chatId}`)
 			.then((res) => (res.ok ? res.json() : null))
-			.then((chat: { settings?: { timeboxMin?: number; timebox?: TimeboxState } } | null) => {
-				if (live) setState(chat?.settings?.timeboxMin ? { ...chat.settings.timebox, timeboxMin: chat.settings.timeboxMin } : null);
+			.then((chat: { settings?: { timeboxMin?: number; timebox?: TimeboxState; consolidate?: boolean } } | null) => {
+				if (!live) return;
+				if (chat?.settings?.timeboxMin || chat?.settings?.timebox?.closedAt) {
+					setState({ ...chat.settings.timebox, ...(chat.settings.timeboxMin ? { timeboxMin: chat.settings.timeboxMin } : {}), ...(chat.settings.consolidate ? { consolidate: true } : {}) });
+				} else {
+					setState(null);
+				}
 			})
 			.catch(() => {});
 		return () => { live = false; };
@@ -248,11 +253,12 @@ export function SessionTimeboxSelect({ chatId, messages }: { chatId: string; mes
 }
 
 /** Replaces the composer once the tutor has closed the sitting. */
-export function ClosedSittingCard({ chatId, title, state, profile }: {
+export function ClosedSittingCard({ chatId, title, state, profile, review = false }: {
 	chatId: string;
 	title: string;
-	state: TimeboxState & { timeboxMin?: number };
+	state: TimeboxState & { timeboxMin?: number; consolidate?: boolean };
 	profile: TeachingProfile | null;
+	review?: boolean;
 }) {
 	const router = useRouter();
 	const [error, setError] = useState(false);
@@ -265,9 +271,14 @@ export function ClosedSittingCard({ chatId, title, state, profile }: {
 	// sitting (still changeable there); nothing is created until send.
 	const start = () => {
 		setError(false);
+		writeDraftTimebox(state.timeboxMin && isTimeboxOption(state.timeboxMin) ? state.timeboxMin : null);
+		if (review) {
+			writeDraftConsolidate(state.consolidate === true);
+			router.push("/chat/new?mode=review");
+			return;
+		}
 		if (!stashContinueDraft({ text: prompt, continuesFrom: chatId })) { setError(true); return; }
 		writeDraftMathMode(profile === "math");
-		writeDraftTimebox(state.timeboxMin && isTimeboxOption(state.timeboxMin) ? state.timeboxMin : null);
 		router.push("/chat/new");
 	};
 	return (

@@ -107,7 +107,13 @@ export function firstRungFor(item: { kind: ConceptKind; retained: readonly MathD
 	const base = target.includes("K") ? "K" : target[0]!;
 	if (stale || (target.includes("K") && !item.retained.includes("K"))) return base;
 	if (item.depthMissing.length) return item.depthMissing[0]!;
-	const lastHeld = (d: MathDimension) => Math.max(-Infinity, ...item.events.filter((e) => e.dimension === d && e.rating >= 3).map((e) => Date.parse(e.at)));
+	const isRetentionEvidence = (e: MemoryItemSnapshot["events"][number]) => e.kind === "review" || e.kind === "followup" || (e.kind === "check" && e.check === "close");
+	const lastHeld = (d: MathDimension) => Math.max(
+		-Infinity,
+		...item.events
+			.filter((e) => isRetentionEvidence(e) && e.dimension === d && (e.cappedFrom ?? e.rating) >= 3)
+			.map((e) => Date.parse(e.at)),
+	);
 	return [...target].sort((a, b) => lastHeld(a) - lastHeld(b))[0]!;
 }
 /** How many harder rungs may follow a clean answer on one item in a session. */

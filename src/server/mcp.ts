@@ -55,8 +55,8 @@ function mergeSecrets(raw: unknown, previous: McpServerSecrets | undefined): Out
 	const merge = (next: Record<string, string> | undefined, old: Record<string, string> | undefined) => {
 		const out: Record<string, string> = {};
 		for (const [name, value] of Object.entries(next ?? {})) {
-			const kept = value === "" ? old?.[name] : value;
-			if (kept !== undefined && kept !== "") out[name] = kept;
+			const kept = value === "" ? (old && Object.hasOwn(old, name) ? old[name] : undefined) : value;
+			if (typeof kept === "string" && kept !== "") out[name] = kept;
 		}
 		return Object.keys(out).length ? out : undefined;
 	};
@@ -133,14 +133,18 @@ export async function mcpServerStatus(id: string): Promise<Outcome<McpServerStat
  * and left out; it never fails the turn. Names already taken by the app's
  * own tools are skipped (the mcp_ prefix makes that rare).
  */
-export async function mcpToolsForTurn(reserved: readonly string[] = []): Promise<Partial<Record<McpAgent, AgentTool<any>[]>>> {
+export async function mcpToolsForTurn(
+	reserved: readonly string[] = [],
+	activeAgent?: McpAgent | null,
+): Promise<Partial<Record<McpAgent, AgentTool<any>[]>>> {
 	const configured = servers();
 	if (!configured.some((server) => server.enabled)) {
 		mcpPool().reconcile(configured, {});
 		return {};
 	}
+	if (activeAgent === null) return {};
 	try {
-		return await mcpPool().toolsByAgent(configured, readMcpSecrets(), new Set(reserved));
+		return await mcpPool().toolsByAgent(configured, readMcpSecrets(), new Set(reserved), activeAgent);
 	} catch (error) {
 		console.error("[mcp] tools unavailable for this turn:", error);
 		return {};

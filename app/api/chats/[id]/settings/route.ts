@@ -61,6 +61,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 	// Break / extend (2026-11-20): the learner's own controls on the sitting.
 	if (body && (body.timeboxAction === "break" || body.timeboxAction === "resume" || body.timeboxAction === "extend")) {
 		if (!chat.settings?.timeboxMin) return Response.json({ error: "This session has no time box" }, { status: 400 });
+		if (chat.settings.timebox?.closedAt) return Response.json({ error: "This sitting is closed" }, { status: 409 });
 		const state = { ...chat.settings.timebox };
 		const now = Date.now();
 		const breaks = [...(state.breaks ?? [])];
@@ -78,6 +79,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 	// The time box (2026-11-20): its own field; null turns it off. Review sessions may have one.
 	if (body && "timeboxMin" in body) {
 		if (chat.kind === "practice") return Response.json({ error: "Practice sessions have no time box" }, { status: 400 });
+		if (chat.settings?.timebox?.closedAt) return Response.json({ error: "This sitting is closed" }, { status: 409 });
 		if (body.timeboxMin !== null && !isTimeboxOption(body.timeboxMin)) return Response.json({ error: "timeboxMin must be null or one of 25, 45, 60, 90" }, { status: 400 });
 		const { timeboxMin: _old, ...others } = chat.settings ?? {};
 		const next: ChatSettings = body.timeboxMin === null ? others : { ...others, timeboxMin: body.timeboxMin as number };

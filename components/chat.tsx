@@ -74,7 +74,7 @@ import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog"
 import { ArrowRightIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
-import { readAnswerTimerSeconds } from "@/components/answer-timer";
+import { clearAnswerTimer, readAnswerTimerSeconds } from "@/components/answer-timer";
 import { PluginQuestionDock } from "./plugin-question-dock";
 import { PluginQuestionPart } from "./plugin-question-part";
 import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-question-keys";
@@ -534,7 +534,9 @@ export function Chat({
 				clearReadingThinking();
 				void closeSideThreadRef.current(); // its note lands after the skip
 				// The answer timer rides dismissals too (owner 2026-11-12).
-				const answer = dismissedAnswer(toolQuestionKind(p.tool), question, readAnswerTimerSeconds(p.key));
+				const timerKey = `${chatId}:${p.key}`;
+				const answer = dismissedAnswer(toolQuestionKind(p.tool), question, readAnswerTimerSeconds(timerKey));
+				clearAnswerTimer(timerKey);
 				void dismissQuestion(
 					p.toolCallId,
 					reading ? { ...answer, readingThinking: reading } : answer,
@@ -1307,7 +1309,10 @@ export function Chat({
 		const p = pendingRef.current;
 		if (p) {
 			const question = (p.input as { question?: string } | null)?.question ?? "";
-			await dismissQuestion(p.toolCallId, dismissedAnswer(toolQuestionKind(p.tool), question, readAnswerTimerSeconds(p.key)), p.key);
+			const timerKey = `${chatId}:${p.key}`;
+			const elapsed = readAnswerTimerSeconds(timerKey);
+			clearAnswerTimer(timerKey);
+			await dismissQuestion(p.toolCallId, dismissedAnswer(toolQuestionKind(p.tool), question, elapsed), p.key);
 		}
 		void send({ type: "text", text: goBackMessage(node) });
 	}, [dismissQuestion, send]);
@@ -2161,7 +2166,7 @@ export function Chat({
 							)
 						)
 					}
-					composer={sitting?.closedAt ? <ClosedSittingCard chatId={chatId} title={title} state={sitting} profile={teachingProfile} /> :
+					composer={sitting?.closedAt ? <ClosedSittingCard chatId={chatId} title={title} state={sitting} profile={teachingProfile} review={review} /> :
 						<ChatSessionComposer
 							// Stop aborts ANY in-flight turn (stream-reattach wave): the
 							// square renders while a reattached/wake turn runs too — the
@@ -3006,7 +3011,7 @@ export function DockOverlay({
 									viewReader={nativeViewReader}
 									toolName={pending.tool as "quiz" | "probe" | "ask_user_question" | "explain" | "recall"}
 									toolCallId={pending.toolCallId}
-									questionKey={pending.key}
+									questionKey={`${chatId}:${pending.key}`}
 									input={pending.input as never}
 									expanded={expanded}
 									reveal={revealPending}

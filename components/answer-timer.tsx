@@ -48,6 +48,14 @@ function writeStored(questionKey: string, snapshot: StoredAnswerTimer): void {
 	}
 }
 
+function removeStored(questionKey: string): void {
+	try {
+		window.localStorage.removeItem(answerTimerKey(questionKey));
+	} catch {
+		/* storage unavailable */
+	}
+}
+
 /** Drop snapshots older than a week (answered or abandoned questions). */
 function pruneStored(now: number): void {
 	try {
@@ -71,6 +79,12 @@ function pruneStored(now: number): void {
 /** Mounted timers answer exactly; otherwise the last stored snapshot. */
 const liveTimers = new Map<string, () => number>();
 
+/** Clear a question's stored timer once it has been answered or dismissed. */
+export function clearAnswerTimer(questionKey: string): void {
+	liveTimers.delete(questionKey);
+	removeStored(questionKey);
+}
+
 /** The elapsed whole seconds for a question — read at dismissal time,
  *  outside the dock. Undefined when the question was never shown. Keyed like
  *  the pending question (`PendingQuestion.key`). */
@@ -91,6 +105,8 @@ export interface AnswerTimer {
 	reset(): void;
 	/** Exact elapsed whole seconds right now (submit time). */
 	read(): number | undefined;
+	/** Remove the stored snapshot after submission. */
+	clear(): void;
 }
 
 export function useAnswerTimer(questionKey: string, shown: boolean): AnswerTimer {
@@ -179,6 +195,10 @@ export function useAnswerTimer(questionKey: string, shown: boolean): AnswerTimer
 			const cur = timerRef.current;
 			return cur ? answerTimerSeconds(cur, Date.now()) : undefined;
 		}, []),
+		clear: useCallback(() => {
+			timerRef.current = null;
+			clearAnswerTimer(questionKey);
+		}, [questionKey]),
 	};
 }
 

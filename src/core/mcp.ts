@@ -49,9 +49,12 @@ function parseTransport(raw: unknown): Result<McpTransport> {
 	if (!t) return { ok: false, error: "transport must be an object" };
 	if (t.type === "stdio") {
 		if (typeof t.command !== "string" || !t.command.trim()) return { ok: false, error: "transport.command is required" };
+		if (t.command.includes("\0")) return { ok: false, error: "transport.command must not contain NUL bytes" };
 		const args = t.args ?? [];
 		if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) return { ok: false, error: "transport.args must be a list of strings" };
+		if ((args as string[]).some((arg) => arg.includes("\0"))) return { ok: false, error: "transport.args must not contain NUL bytes" };
 		if (t.cwd !== undefined && (typeof t.cwd !== "string" || !t.cwd.trim())) return { ok: false, error: "transport.cwd must be a non-empty string" };
+		if (typeof t.cwd === "string" && t.cwd.includes("\0")) return { ok: false, error: "transport.cwd must not contain NUL bytes" };
 		return { ok: true, value: { type: "stdio", command: t.command.trim(), args: args as string[], ...(typeof t.cwd === "string" ? { cwd: t.cwd.trim() } : {}) } };
 	}
 	if (t.type === "http") {
@@ -59,6 +62,7 @@ function parseTransport(raw: unknown): Result<McpTransport> {
 		let url: URL;
 		try { url = new URL(t.url.trim()); } catch { return { ok: false, error: "transport.url is not a valid URL" }; }
 		if (url.protocol !== "http:" && url.protocol !== "https:") return { ok: false, error: "transport.url must be http or https" };
+		if (url.username || url.password) return { ok: false, error: "transport.url must not contain credentials (store secrets in headers instead)" };
 		return { ok: true, value: { type: "http", url: url.toString() } };
 	}
 	return { ok: false, error: 'transport.type must be "stdio" or "http"' };
@@ -106,14 +110,19 @@ export function sanitizeMcpServers(raw: unknown): McpServerSettings[] | undefine
 	return out;
 }
 
-function parseStringMap(raw: unknown, pattern: RegExp, field: string): Result<Record<string, string>> {
+const FORBIDDEN_MAP_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function parseStringMap(raw: unknown, pattern: RegExp, field: string, rejectNewlines = false): Result<Record<string, string>> {
 	if (raw === undefined) return { ok: true, value: {} };
 	const r = asObject(raw);
 	if (!r) return { ok: false, error: `${field} must be an object` };
 	const out: Record<string, string> = {};
 	for (const [key, value] of Object.entries(r)) {
-		if (!pattern.test(key)) return { ok: false, error: `${field} name "${key}" is not valid` };
+		if (!pattern.test(key) || FORBIDDEN_MAP_KEYS.has(key)) return { ok: false, error: `${field} name "${key}" is not valid` };
 		if (typeof value !== "string") return { ok: false, error: `${field}.${key} must be a string` };
+		if (value.includes("\0") || (rejectNewlines && /[\r\n]/.test(value))) {
+			return { ok: false, error: `${field}.${key} contains forbidden control characters` };
+		}
 		out[key] = value;
 	}
 	return { ok: true, value: out };
@@ -125,7 +134,7 @@ export function parseMcpSecrets(raw: unknown): Result<McpServerSecrets> {
 	if (!r) return { ok: false, error: "secrets must be an object" };
 	const env = parseStringMap(r.env, ENV_NAME_PATTERN, "env");
 	if (!env.ok) return env;
-	const headers = parseStringMap(r.headers, HEADER_NAME_PATTERN, "headers");
+	const headers = parseStringMap(r.headers, HEADER_NAME_PATTERN, "headers", true);
 	if (!headers.ok) return headers;
 	return {
 		ok: true,
@@ -156,8 +165,21 @@ export function secretNames(secrets: McpServerSecrets | undefined): { env: strin
 	return { env: Object.keys(secrets?.env ?? {}), headers: Object.keys(secrets?.headers ?? {}) };
 }
 
+/** Pure FNV-1a 32-bit hex hash (browser-safe) to disambiguate truncated MCP tool names. */
+function shortHash(text: string): string {
+	let h = 0x811c9dc5;
+	for (let i = 0; i < text.length; i++) {
+		h ^= text.charCodeAt(i);
+		h = Math.imul(h, 0x01000193) >>> 0;
+	}
+	return h.toString(16).padStart(8, "0");
+}
+
 /** The agent-facing tool name: mcp_<server>_<tool>, provider-safe and at most 64 chars. */
 export function mcpToolName(serverName: string, toolName: string): string {
 	const safe = toolName.replace(/[^A-Za-z0-9_-]/g, "_");
-	return `mcp_${serverName}_${safe}`.slice(0, TOOL_NAME_MAX);
+	const full = `mcp_${serverName}_${safe}`;
+	if (full.length <= TOOL_NAME_MAX) return full;
+	const suffix = `_${shortHash(`${serverName}\0${toolName}`)}`;
+	return full.slice(0, TOOL_NAME_MAX - suffix.length) + suffix;
 }

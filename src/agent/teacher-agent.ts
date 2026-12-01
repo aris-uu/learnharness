@@ -67,7 +67,11 @@ export type AgentKind = "prober" | "teacher" | "practice" | "reviewer";
  * New builtin names must join this catalog; actual turn tools are reserved too. */
 export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep",
-	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name,
+	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", "show_image", sendToUserTool.name,
+	"record_evidence", "search_evidence", "update_concept",
+	"set_goals", "close_session", "record_digest",
+	"due_items", "pick_items", "record_review",
+	"book_toc", "book_read", "book_item", "book_search", "book_page", "book_start", "book_skip", "book_exercise", "book_solution",
 ] as const);
 
 // P2 (2026-09-19): segment discovery + override resolution live in ONE

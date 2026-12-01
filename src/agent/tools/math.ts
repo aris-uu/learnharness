@@ -19,7 +19,7 @@ import {
 	type MathEvidence,
 } from "../../core/math-evidence.ts";
 import {
-	CONCEPT_KINDS, conceptBrief, linkConfusable, sanitizeChecks, scopeProblems, searchConcepts,
+	CONCEPT_KINDS, conceptBrief, linkConfusable, newConceptIdProblem, sanitizeChecks, scopeProblems, searchConcepts,
 	type Attempt, type Concept, type MathStore,
 } from "../../core/math-concepts.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
@@ -279,34 +279,57 @@ export function updateConceptTool(ctx: MathToolContext & { mathStore: MathStore 
 		name: UPDATE_CONCEPT_TOOL,
 		label: UPDATE_CONCEPT_TOOL,
 		description:
-			"Set a global concept's scope: its kind and its statement (exactly what is tested), optional per-dimension checks, and the concepts it is easily confused with. " +
-			"One concept = one testable unit: one definition, theorem, technique, example family or fact. A draft scope (scopeDraft) must be confirmed here before questions on it.",
+			"Set or create a global concept's scope: its kind and its statement (exactly what is tested), optional per-dimension checks, and the concepts it is easily confused with. " +
+			"One concept = one testable unit: one definition, theorem, technique, example family or fact. A draft scope (scopeDraft) must be confirmed here before questions on it. " +
+			"When conceptId does not exist yet (e.g. a look-alike to link via confusedWith), pass title, kind and statement to create it.",
 		parameters: updateConceptInput,
 		executionMode: "sequential",
 		execute: async (_toolCallId, input) => {
 			const graph = ctx.mathStore.graph();
-			const concept = graph.concepts[input.conceptId];
-			if (!concept) return invalidInputResult(UPDATE_CONCEPT_TOOL, [`No concept "${input.conceptId}". Use a node id of this plan or an id from search_evidence.`]);
+			const existing = graph.concepts[input.conceptId];
 			if (input.title !== undefined && !input.title.trim()) {
 				return invalidInputResult(UPDATE_CONCEPT_TOOL, ["title must not be empty."]);
 			}
-			const next: Concept = {
-				...concept,
-				...(input.title ? { title: input.title.trim() } : {}),
-				...(input.kind ? { kind: input.kind } : {}),
-				...(input.statement ? { statement: input.statement.trim() } : {}),
-			};
-			if (input.checks) {
+			let next: Concept;
+			const created = !existing;
+			if (!existing) {
+				const idProblem = newConceptIdProblem(input.conceptId);
+				if (idProblem) return invalidInputResult(UPDATE_CONCEPT_TOOL, [idProblem]);
+				if (!input.title?.trim() || !input.kind || !input.statement?.trim()) {
+					return invalidInputResult(UPDATE_CONCEPT_TOOL, [
+						`No concept "${input.conceptId}". To create a new concept (e.g. a look-alike), pass title, kind and statement; otherwise use a node id from this plan or search_evidence.`,
+					]);
+				}
 				const checks = sanitizeChecks(input.checks);
-				if (checks) next.checks = { ...(concept.checks ?? {}), ...checks };
+				next = {
+					id: input.conceptId,
+					title: input.title.trim(),
+					kind: input.kind,
+					statement: input.statement.trim(),
+					...(checks ? { checks } : {}),
+					createdAt: new Date().toISOString(),
+					createdIn: ctx.chatId,
+					status: "active",
+				};
+			} else {
+				next = {
+					...existing,
+					...(input.title ? { title: input.title.trim() } : {}),
+					...(input.kind ? { kind: input.kind } : {}),
+					...(input.statement ? { statement: input.statement.trim() } : {}),
+				};
+				if (input.checks) {
+					const checks = sanitizeChecks(input.checks);
+					if (checks) next.checks = { ...(existing.checks ?? {}), ...checks };
+				}
 			}
 			if (input.confusableWith) {
-				const unknown = input.confusableWith.filter((id) => !graph.concepts[id] || id === concept.id);
+				const unknown = input.confusableWith.filter((id) => !graph.concepts[id] || id === next.id);
 				if (unknown.length) return invalidInputResult(UPDATE_CONCEPT_TOOL, [`confusableWith names no other concept: ${unknown.join(", ")}.`]);
-				next.confusableWith = [...new Set([...(concept.confusableWith ?? []), ...input.confusableWith])];
+				next.confusableWith = [...new Set([...(existing?.confusableWith ?? []), ...input.confusableWith])];
 			}
-			if (concept.scopeDraft) {
-				if (!input.statement || !input.kind) return invalidInputResult(UPDATE_CONCEPT_TOOL, [`${concept.id} has a draft scope: pass both kind and statement to confirm it (they may repeat the draft when it is right).`]);
+			if (existing?.scopeDraft) {
+				if (!input.statement || !input.kind) return invalidInputResult(UPDATE_CONCEPT_TOOL, [`${existing.id} has a draft scope: pass both kind and statement to confirm it (they may repeat the draft when it is right).`]);
 				delete next.scopeDraft;
 			}
 			const problems = scopeProblems(next.id, next);
@@ -315,7 +338,7 @@ export function updateConceptTool(ctx: MathToolContext & { mathStore: MathStore 
 			let saved = { ...graph, concepts: { ...graph.concepts, [next.id]: next } };
 			for (const other of input.confusableWith ?? []) saved = linkConfusable(saved, next.id, other);
 			ctx.mathStore.saveGraph(saved);
-			const details = { ok: true, concept: conceptBrief(next) };
+			const details = { ok: true, ...(created ? { created: true } : {}), concept: conceptBrief(next) };
 			return { content: [{ type: "text", text: JSON.stringify(details) }], details };
 		},
 	};

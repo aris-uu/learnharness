@@ -113,13 +113,14 @@ const depthEvidence = (e: MemoryEvent) => e.kind === "review" || e.kind === "fol
  * The dimensions held cleanly (Good or Easy) outside the encoding window,
  * by events up to `untilMs` (inclusive) plus any event of `chatId`.
  */
-export function retainedDims(events: readonly MemoryEvent[], firstAttemptMs: number, untilMs = Infinity, chatId?: string): MathDimension[] {
+export function retainedDims(events: readonly MemoryEvent[], firstAttemptMs: number, untilMs = Infinity, chatId?: string, itemId?: string): MathDimension[] {
 	const held = new Set<MathDimension>();
 	for (const e of events) {
+		if (itemId && e.itemId !== itemId) continue;
 		// The answer as graded: a cap on the schedule does not undo what the answer showed.
 		if (!depthEvidence(e) || !e.dimension || (e.cappedFrom ?? e.rating) < 3) continue;
 		const at = ms(e.at);
-		if (at - firstAttemptMs < ENCODING_WINDOW_MS) continue;
+		if (!Number.isFinite(at) || at - firstAttemptMs < ENCODING_WINDOW_MS) continue;
 		if (at > untilMs && (!chatId || e.chatId !== chatId)) continue;
 		held.add(e.dimension);
 	}
@@ -138,8 +139,8 @@ export const depthMissingFor = (kind: ConceptKind, retained: readonly MathDimens
 export function capByDepth(events: readonly MemoryEvent[], kind: ConceptKind, firstAttemptMs: number): MemoryEvent[] {
 	return events.map((event) => {
 		if (event.kind !== "review" || event.rating < 3) return event;
-		const contrastFailed = !!event.chatId && events.some((c) => c.kind === "check" && c.check === "contrast" && c.chatId === event.chatId && c.rating <= 2);
-		const missing = depthMissingFor(kind, retainedDims(events, firstAttemptMs, ms(event.at), event.chatId));
+		const contrastFailed = !!event.chatId && events.some((c) => c.itemId === event.itemId && c.kind === "check" && c.check === "contrast" && c.chatId === event.chatId && c.rating <= 2);
+		const missing = depthMissingFor(kind, retainedDims(events, firstAttemptMs, ms(event.at), event.chatId, event.itemId));
 		if (!contrastFailed && missing.length === 0) return event;
 		return { ...event, rating: 2 as FsrsRating, cappedFrom: event.cappedFrom ?? event.rating, cappedBy: contrastFailed ? "contrast" : "depth", depthFrom: event.rating };
 	});
@@ -208,10 +209,10 @@ export const asEvidence = (a: Attempt): MathEvidence => ({ id: a.id, nodeId: a.c
  */
 export function seedFor(attempts: readonly Attempt[]): { status: MemoryItemStatus; rating?: FsrsRating; at?: string } | null {
 	if (attempts.length === 0) return null;
-	const status = nodeStatus(attempts[0]!.conceptId, attempts.map(asEvidence));
-	if (status === "skipped" || status === "none") return null;
 	const graded = attempts.filter((e) => e.outcome !== "learner_override");
 	if (graded.length === 0) return { status: "unverified" };
+	const status = nodeStatus(attempts[0]!.conceptId, attempts.map(asEvidence));
+	if (status === "skipped" || status === "none") return null;
 	if (status === "in_progress") return { status: "scheduled", rating: 1, at: graded.at(-1)!.at };
 	const credited = attempts.filter(credits);
 	const clean = (dims: readonly MathDimension[]) => credited.some((e) => dims.includes(e.dimension) && e.outcome === "correct" && e.hints === 0);
@@ -240,15 +241,20 @@ export function replay(events: readonly MemoryEvent[], weights?: FsrsWeights, im
 
 /** A concept's own events by the schedule rule (1–2), capped by failed follow-ups, then by depth and failed contrasts (when `kind` is given). */
 export function conceptEvents(conceptId: string, attempts: readonly Attempt[], kind?: ConceptKind): { events: MemoryEvent[]; seed: ReturnType<typeof seedFor>; unverified: boolean } {
-	const sorted = [...attempts].sort((a, b) => ms(a.at) - ms(b.at));
-	const sittings: string[] = [];
-	for (const a of sorted) if (!sittings.includes(a.chatId)) sittings.push(a.chatId);
+	const sorted = [...attempts].filter((a) => Number.isFinite(ms(a.at))).sort((a, b) => ms(a.at) - ms(b.at));
+	// Group consecutive runs by chatId so reopening an earlier chat after a later sitting
+	// becomes its own chronological sitting instead of rewriting the original seed timestamp.
+	const runs: Array<{ chatId: string; items: Attempt[] }> = [];
+	for (const a of sorted) {
+		const prev = runs.at(-1);
+		if (prev && prev.chatId === a.chatId) prev.items.push(a);
+		else runs.push({ chatId: a.chatId, items: [a] });
+	}
 	const events: MemoryEvent[] = [];
 	let scheduled = false;
 	let firstSeed: ReturnType<typeof seedFor> = null;
 	let unverified = false;
-	for (const chatId of sittings) {
-		const here = sorted.filter((a) => a.chatId === chatId);
+	for (const { chatId, items: here } of runs) {
 		const graded = here.filter((a) => a.role === "attempt" && a.outcome !== "learner_override" && a.rating !== undefined);
 		const teaching = here.filter((a) => a.source === "teach" || a.source === "probe");
 		if (!scheduled && teaching.length > 0) {
@@ -269,19 +275,21 @@ export function conceptEvents(conceptId: string, attempts: readonly Attempt[], k
 		}
 	}
 	const capped = capByFollowUps(events.sort((a, b) => ms(a.at) - ms(b.at)));
-	return { events: kind && sorted.length ? capByDepth(capped, kind, ms(sorted[0]!.at)) : capped, seed: firstSeed, unverified };
+	const firstGraded = sorted.find((a) => a.outcome !== "learner_override") ?? sorted[0];
+	return { events: kind && firstGraded ? capByDepth(capped, kind, ms(firstGraded.at)) : capped, seed: firstSeed, unverified };
 }
 
 /**
  * Implicit credit along prerequisite edges (R7, setting, default off): when a
  * clean (Good or Easy) U/S/P review moves X's schedule, each direct
  * prerequisite that already has a schedule, falls due within
- * IMPLICIT_CREDIT_DUE_WITHIN_DAYS and had no attempt in that sitting gets a
- * Hard. Derived on replay in global time order, so turning the setting off
- * removes it retroactively; never training data.
+ * IMPLICIT_CREDIT_DUE_WITHIN_DAYS and had no attempt (or prior implicit credit)
+ * in that sitting gets a Hard. Derived on replay in global time order, so
+ * turning the setting off removes it retroactively; never training data.
  */
 function implicitEvents(graph: ConceptGraph, eventsBy: Map<string, MemoryEvent[]>, attemptedIn: Map<string, Set<string>>, options: MemoryOptions): Map<string, MemoryEvent[]> {
 	const out = new Map<string, MemoryEvent[]>();
+	const creditedIn = new Map<string, Set<string>>();
 	const retention = options.retention ?? DEFAULT_DESIRED_RETENTION;
 	const all = [...eventsBy.values()].flat().filter((e) => e.kind === "seed" || e.kind === "review").sort((a, b) => ms(a.at) - ms(b.at));
 	const states = new Map<string, { state: FsrsState; last: FsrsRating }>();
@@ -291,16 +299,18 @@ function implicitEvents(graph: ConceptGraph, eventsBy: Map<string, MemoryEvent[]
 	};
 	for (const event of all) {
 		const at = ms(event.at);
+		if (!Number.isFinite(at)) continue;
 		apply(event.itemId, event.rating, at);
-		// The answer was clean even when depth capped its schedule rating.
-		if (event.kind !== "review" || (event.cappedFrom ?? event.rating) < 3 || !event.dimension || event.dimension === "K") continue;
+		// Look past depth/contrast caps only (depthFrom), never a failed-followup cap (cappedBy === "followup").
+		if (event.kind !== "review" || (event.depthFrom ?? event.rating) < 3 || !event.dimension || event.dimension === "K") continue;
 		for (const pre of prerequisitesOf(graph, event.itemId)) {
 			const s = states.get(pre);
-			if (!s || (event.chatId && attemptedIn.get(pre)?.has(event.chatId))) continue;
+			if (!s || (event.chatId && (attemptedIn.get(pre)?.has(event.chatId) || creditedIn.get(pre)?.has(event.chatId)))) continue;
 			const due = dueAt(s.state, retention, s.last, 1, options.weights);
 			if (due - at > IMPLICIT_CREDIT_DUE_WITHIN_DAYS * DAY_MS) continue;
 			const implicit: MemoryEvent = { itemId: pre, at: event.at, kind: "implicit", rating: 2, ...(event.chatId ? { chatId: event.chatId } : {}), via: event.itemId };
 			(out.get(pre) ?? out.set(pre, []).get(pre)!).push(implicit);
+			if (event.chatId) (creditedIn.get(pre) ?? creditedIn.set(pre, new Set()).get(pre)!).add(event.chatId);
 			apply(pre, 2, at);
 		}
 	}
@@ -340,12 +350,15 @@ export function memoryItems(graph: ConceptGraph, attempts: readonly Attempt[], o
 		let everMature = false;
 		for (const e of events) {
 			if (!moves(e, true)) continue;
-			state = rateFsrs(state, e.rating, ms(e.at), options.weights);
+			const at = ms(e.at);
+			if (!Number.isFinite(at)) continue;
+			state = rateFsrs(state, e.rating, at, options.weights);
 			if (daysTo90(state, options.weights) >= MATURE_STABILITY_DAYS) everMature = true;
 		}
 		const evidence = list.map(asEvidence);
 		const kind = concept?.kind ?? "fact";
-		const retained = list.length ? retainedDims(m?.events ?? [], ms(list[0]!.at)) : [];
+		const firstGraded = list.find((a) => a.outcome !== "learner_override") ?? list[0];
+		const retained = firstGraded ? retainedDims(m?.events ?? [], ms(firstGraded.at), Infinity, undefined, id) : [];
 		const chatIds = [...new Set([...list.map((a) => a.chatId), ...(notesBy.get(id) ?? []).map((n) => n.chatId)])];
 		items.push({
 			id,
@@ -387,7 +400,7 @@ export function snapshotItem(item: MemoryItem, nowMs: number, retention = DEFAUL
 		retrievability: r,
 		dueAt: new Date(due).toISOString(),
 		due: !item.retired && nowMs >= due,
-		stale: item.mastery === "solid" && r < retention,
+		stale: !item.retired && item.mastery === "solid" && r < retention,
 		stage: memoryStage({ ...item, daysTo90: days }, weights),
 	};
 }

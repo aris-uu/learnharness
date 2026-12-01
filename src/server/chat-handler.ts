@@ -1,5 +1,6 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import {
+	CONVERSATION_TOOL_NAMES,
 	createPracticeAgent,
 	createReviewerAgent,
 	createProberAgent,
@@ -228,6 +229,9 @@ export async function handleChatInput(
 		return Response.json({ error: "Unknown chat" }, { status: 404 });
 	}
 	let record = initialRecord;
+	if (record.settings?.timebox?.closedAt) {
+		return Response.json({ error: "This sitting is closed. Start a new sitting to continue." }, { status: 409 });
+	}
 
 	const capturedSession = { createdAt: record.createdAt, kind: record.kind };
 	const freshSubmission = input.type === "text" || input.type === "thinking" || input.type === "answer" || input.type === "plugin-question-answer" || input.type === "plugin-problem-submission";
@@ -440,12 +444,24 @@ export async function handleChatInput(
 			console.error("[plugins] Agent contributions unavailable:", error);
 		}
 	}
-	// Custom MCP servers connect (or reuse their connection) here, before the
-	// admission seam below; a failing server is logged and left out of the turn.
-	const mcpTools: AgentBuildOptions["mcpTools"] = buildAgent ? undefined : await mcpToolsForTurn();
+	// Custom MCP servers connect (or reuse their connection) only for the active agent;
+	// review sessions use no MCP tools and a broken server for another agent never stalls this turn.
+	const activeMcpAgent = record.kind === "review" ? null : record.kind === "practice" ? "practice" : hasProbeDone(record.messages) ? "teacher" : "prober";
+	const mcpTools: AgentBuildOptions["mcpTools"] = buildAgent ? undefined : await mcpToolsForTurn(CONVERSATION_TOOL_NAMES, activeMcpAgent);
 	const compactedRecord = stores.chatStore.getChat(chatId);
 	if (!compactedRecord) return Response.json({ error: "Unknown chat" }, { status: 404 });
 	record = compactedRecord;
+	if (record.settings?.timebox?.closedAt) {
+		return Response.json({ error: "This sitting is closed. Start a new sitting to continue." }, { status: 409 });
+	}
+	// If the learner replies without clicking Resume, close any open break so the clock resumes.
+	if (freshSubmission && record.settings?.timebox?.breaks?.some(([, end]) => end === null)) {
+		const resumedAt = Date.now();
+		const closedBreaks = record.settings.timebox.breaks.map(([s, e]): [number, number | null] => (e === null ? [s, resumedAt] : [s, e]));
+		const nextSettings = { ...record.settings, timebox: { ...record.settings.timebox, breaks: closedBreaks } };
+		stores.chatStore.saveSettings(chatId, nextSettings);
+		record = { ...record, settings: nextSettings };
+	}
 	// Final admission seam: every image/preflight await is over. Resolve via
 	// the SAME conversation chain, never a parallel role catalog. No await
 	// may intervene before the save-only write or beginTurn/write below.

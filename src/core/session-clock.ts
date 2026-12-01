@@ -56,19 +56,39 @@ function stamp(message: unknown): number | null {
 	return typeof n === "number" && Number.isFinite(n) ? n : null;
 }
 
+/** Merge overlapping/adjacent break intervals so nested breaks never double-subtract. */
+function mergeBreaks(breaks: TimeboxState["breaks"], end: number): Array<[number, number]> {
+	if (!breaks?.length) return [];
+	const normalized = breaks
+		.map(([s, e]): [number, number] => [s, e ?? end])
+		.filter(([s, e]) => Number.isFinite(s) && Number.isFinite(e) && e > s)
+		.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+	const merged: Array<[number, number]> = [];
+	for (const [s, e] of normalized) {
+		const prev = merged.at(-1);
+		if (prev && s <= prev[1]) prev[1] = Math.max(prev[1], e);
+		else merged.push([s, e]);
+	}
+	return merged;
+}
+
 /** Active minutes over the messages, plus the open stretch up to `nowMs` when it is under the gap. */
 export function activeMinutes(messages: readonly unknown[], nowMs?: number, gapMin = TIMEBOX_GAP_MIN, breaks: TimeboxState["breaks"] = []): number {
-	const ts = messages.map(stamp).filter((t): t is number => t !== null).sort((a, b) => a - b);
+	const ts = messages
+		.map(stamp)
+		.filter((t): t is number => t !== null && (nowMs === undefined || t <= nowMs))
+		.sort((a, b) => a - b);
 	if (nowMs !== undefined && ts.length > 0 && nowMs > ts[ts.length - 1]!) ts.push(nowMs);
 	const end = nowMs ?? ts[ts.length - 1] ?? 0;
+	const merged = mergeBreaks(breaks, end);
 	let total = 0;
 	for (let i = 1; i < ts.length; i++) {
 		const a = ts[i - 1]!, b = ts[i]!;
 		if ((b - a) / 60_000 >= gapMin) continue;
 		// Explicit breaks never count, even when shorter than the gap rule.
 		let overlap = 0;
-		for (const [s, e] of breaks) overlap += Math.max(0, Math.min(b, e ?? end) - Math.max(a, s));
-		total += (b - a - overlap) / 60_000;
+		for (const [s, e] of merged) overlap += Math.max(0, Math.min(b, e) - Math.max(a, s));
+		total += Math.max(0, b - a - overlap) / 60_000;
 	}
 	return total;
 }
@@ -90,9 +110,11 @@ export function minutesIntoSitting(messages: readonly unknown[], nowMs: number, 
 
 export function sessionClock(messages: readonly unknown[], budgetMin: number, nowMs: number, state: TimeboxState = {}): SessionClock {
 	const budget = budgetMin + (state.extendedMin ?? 0);
-	const usedMin = Math.round(activeMinutes(messages, nowMs, TIMEBOX_GAP_MIN, state.breaks));
+	const closedMs = state.closedAt ? Date.parse(state.closedAt) : NaN;
+	const effectiveNow = Number.isFinite(closedMs) ? Math.min(nowMs, closedMs) : nowMs;
+	const usedMin = Math.round(activeMinutes(messages, effectiveNow, TIMEBOX_GAP_MIN, state.breaks));
 	const phase: TimeboxPhase = state.closedAt ? "closed" : usedMin >= budget ? "close" : usedMin >= budget * TIMEBOX_CONVERGE_AT ? "converge" : "teach";
-	const onBreak = state.breaks?.some(([, e]) => e === null) ?? false;
+	const onBreak = !state.closedAt && (state.breaks?.some(([, e]) => e === null) ?? false);
 	return { usedMin, budgetMin: budget, leftMin: Math.max(0, budget - usedMin), phase, ...(onBreak ? { onBreak } : {}) };
 }
 
@@ -108,9 +130,12 @@ export function resumedAfterHours(messages: readonly unknown[], nowMs: number): 
 }
 
 /** How many new math-mode nodes a budget fits (≈ 3 per hour of teaching), standard ≈ 8. */
-/** How many items a consolidation sitting of this budget holds (~12 min each, consolidation plan §3): 2–5. */
+/** Maximum items pick_items accepts in a single call (kept in sync with tools/review.ts). */
+export const MAX_REVIEW_PICK = 12;
+
+/** How many items a consolidation sitting of this budget starts with (~6 min each, capped at MAX_REVIEW_PICK). */
 export function consolidationItemCount(budgetMin: number): number {
-	return Math.max(2, Math.min(5, Math.round(budgetMin / 12)));
+	return Math.max(2, Math.min(MAX_REVIEW_PICK, Math.floor(budgetMin / 6)));
 }
 
 export function budgetNodeLimit(budgetMin: number, math: boolean): number {
@@ -129,7 +154,7 @@ export function timeboxDoctrine(budgetMin: number, kind: "teach" | "review" | "c
 		// FILL THE SITTING (owner, 2026-11-21): at /12 the first four 25-minute
 		// consolidation sittings picked 2–3 items and ended after 6–15 minutes.
 		// Observed pace: about 5 minutes per item with its ladder; a re-teach costs more.
-		const items = kind === "consolidate" ? Math.max(2, Math.floor(budgetMin / 6)) : Math.max(1, Math.floor(budgetMin / 3));
+		const items = kind === "consolidate" ? consolidationItemCount(budgetMin) : Math.max(1, Math.min(MAX_REVIEW_PICK, Math.floor(budgetMin / 3)));
 		return `# Time box: this sitting is ${budgetMin} active minutes
 
 Pick about ${items} items with pick_items (not the default), so the sitting fits. Each learner answer carries \`clock: {usedMin, leftMin, phase}\`. At phase "converge" start no new item; at "close" finish the current item.

@@ -28,7 +28,8 @@ export const PICK_ITEMS_TOOL = "pick_items";
 export const RECORD_REVIEW_TOOL = "record_review";
 /** How many items a review session picks by default (about 30 minutes). */
 export const REVIEW_SESSION_ITEMS = 6;
-const MAX_PICK = 12;
+/** Maximum items pick_items accepts (allows refilling a long sitting while keeping already-asked items). */
+const MAX_PICK = 24;
 
 export type ReviewToolContext = Pick<PlanToolContext, "chatId" | "chatStore"> & {
 	mathStore: MathStore;
@@ -124,11 +125,17 @@ export function reviewTools(ctx: ReviewToolContext) {
 			"In a consolidation sitting it also returns clusters: study each cluster's items together, in order, with its warm-ups first; each lists contrastPartners (look-alikes not due) and contrasts (pairs to ask one side-by-side question on; required = confused before). Read only.",
 		parameters: dueItemsInput,
 		execute: async (_id, input) => {
-			const { candidates, snapshot, t } = candidatesNow(input.limit);
-			if (!consolidating()) return ok({ count: candidates.length, sessionSize: REVIEW_SESSION_ITEMS, candidates });
-			const budget = record()?.settings?.timeboxMin;
+			if (!consolidating()) {
+				const { candidates } = candidatesNow(input.limit);
+				return ok({ count: candidates.length, sessionSize: REVIEW_SESSION_ITEMS, candidates });
+			}
+			// Cluster over ALL due items so due look-alikes ranked past `limit` are never misclassified as "not due".
+			const { candidates: allDue, snapshot, t } = candidatesNow(Number.MAX_SAFE_INTEGER);
+			const candidates = allDue.slice(0, input.limit ?? 15);
+			const settings = record()?.settings;
+			const budget = settings?.timeboxMin ? settings.timeboxMin + (settings.timebox?.extendedMin ?? 0) : undefined;
 			const capacity = budget ? consolidationItemCount(budget) : 4;
-			const clusters = consolidationClusters({ candidates, snapshot, graph: ctx.mathStore.graph(), capacity, nowMs: t, attempts: ctx.mathStore.attempts() });
+			const clusters = consolidationClusters({ candidates: allDue, snapshot, graph: ctx.mathStore.graph(), capacity, nowMs: t, attempts: ctx.mathStore.attempts() });
 			return ok({ count: candidates.length, sessionSize: capacity, clusters, candidates });
 		},
 	};
@@ -138,18 +145,22 @@ export function reviewTools(ctx: ReviewToolContext) {
 		label: PICK_ITEMS_TOOL,
 		description:
 			`Choose this sitting's concepts from due_items (default ${REVIEW_SESSION_ITEMS} in review), in order: interleave topics in review; keep a cluster together in consolidation, warm-ups first. ` +
-			"The picks become this sitting's map under their own ids; tag each question with that id. Call it again to change the selection.",
+			"The picks become this sitting's map under their own ids; tag each question with that id. Call it again to change or extend the selection.",
 		parameters: pickItemsInput,
 		executionMode: "sequential",
 		execute: async (_id, input) => {
-			const ids = [...new Set(input.itemIds)];
+			const attemptsHere = ctx.mathStore.attempts().filter((a) => a.chatId === ctx.chatId);
+			const attemptedHere = [...new Set(attemptsHere.filter((a) => a.role === "attempt").map((a) => a.conceptId))];
+			const attemptedSet = new Set(attemptedHere);
+			// Extending a sitting keeps already-attempted items on the map so close/contrast checks stay valid.
+			const ids = [...new Set([...attemptedHere.filter((id) => !input.itemIds.includes(id)), ...input.itemIds])];
 			const warmUps = [...new Set(input.warmUps ?? [])].filter((id) => !ids.includes(id));
 			if (warmUps.length && !consolidating()) return invalidInputResult(PICK_ITEMS_TOOL, ["warmUps belong to consolidation sittings only."]);
 			const snapshot = snapshotAt(now());
 			const byId = new Map(snapshot.map((item) => [item.id, item]));
 			const unknown = [...ids, ...warmUps].filter((id) => !byId.has(id));
 			if (unknown.length) return invalidInputResult(PICK_ITEMS_TOOL, [`No memory item has id ${unknown.join(", ")}. Copy ids from due_items exactly.`]);
-			const notDue = ids.filter((id) => !byId.get(id)!.due);
+			const notDue = ids.filter((id) => !byId.get(id)!.due && !attemptedSet.has(id));
 			if (notDue.length && !input.override) {
 				return invalidInputResult(PICK_ITEMS_TOOL, [`Not due: ${notDue.join(", ")}. Pick due items, or set override only when the learner asked for these.`]);
 			}
@@ -254,7 +265,7 @@ export function reviewTools(ctx: ReviewToolContext) {
 			const before = storeSnapshot(ctx.mathStore, t, weights).find((item) => item.id === itemId);
 			const followUp = input.followUp === true || warmUp;
 			const check = warmUp ? undefined : input.check;
-			const retry = !followUp && !check && onItem.length > 0;
+			const retry = !followUp && !check && onItem.some((a) => a.role === "attempt");
 			// NOTHING TO INTERLEAVE (owner, 2026-11-19): an Again on the last first attempt with no other retry owed skips the retry.
 			const queueBefore = retryQueue(sitting, picked.items);
 			const lastFirst = !followUp && !check && !retry && queueBefore.remaining.length === 1 && queueBefore.remaining[0] === itemId;
@@ -282,7 +293,11 @@ export function reviewTools(ctx: ReviewToolContext) {
 			try {
 				ctx.mathStore.appendAttempt(attempt);
 				// The contrast grade is the pair's: log it on the partner too (never moves either schedule).
-				if (check === "contrast" && pairWith) ctx.mathStore.appendAttempt({ ...attempt, id: `${toolCallId}#pair`, conceptId: pairWith, pairWith: itemId, predicted: undefined });
+				if (check === "contrast" && pairWith) {
+					const pairAttempt: Attempt = { ...attempt, id: `${toolCallId}#pair`, conceptId: pairWith, pairWith: itemId, predicted: undefined };
+					if (pairAttempt.confusedWith === pairWith) pairAttempt.confusedWith = itemId;
+					ctx.mathStore.appendAttempt(pairAttempt);
+				}
 				if (input.confusedWith) {
 					graph = linkConfusable(graph, itemId, input.confusedWith);
 					ctx.mathStore.saveGraph(graph);
@@ -290,7 +305,10 @@ export function reviewTools(ctx: ReviewToolContext) {
 			}
 			catch (error) { return invalidInputResult(RECORD_REVIEW_TOOL, [`The grade could not be saved (${(error as Error).message}). Try again.`]); }
 			// Refit FSRS to the grown log (docs/fsrs7-plan.md): fire-and-forget, gated in core/memory/fit.ts.
-			if (ctx.weightsStore && !check && !followUp) void ctx.weightsStore.refit(trainingItems(storeItems(ctx.mathStore, weights)));
+			// Retries/checks don't change training ratings; a failed follow-up does (capByFollowUps).
+			if (ctx.weightsStore && ((!check && !followUp && !retry) || (followUp && !warmUp && rating <= 2))) {
+				void ctx.weightsStore.refit(trainingItems(storeItems(ctx.mathStore, weights)));
+			}
 			const after = storeSnapshot(ctx.mathStore, t, weights).find((item) => item.id === itemId);
 			const nextDue = after?.state ? after.dueAt : undefined;
 			const sittingNow = [...sitting, attempt];
@@ -327,10 +345,12 @@ export function reviewTools(ctx: ReviewToolContext) {
 					(needs === "U" || needs === "P" ? (checksFor(needs) ? ` It must make the learner produce: ${checksFor(needs)}.` : ` First set checks.${needs} with update_concept (what the answer must contain).`) : "") +
 					" One retrieval, at most five minutes. Then: " + nextStep
 				: `You may climb one rung: a harder question on this item (U or S, then a P step), graded with followUp: true; it does not move the schedule. Otherwise: ${nextStep}`;
+			const warmUpsLeft = picked.warmUps.filter((id) => id !== itemId && !sittingNow.some((a) => a.conceptId === id));
+			const checkLabel = check === "repair" ? "Repair check" : check === "contrast" ? "Contrast check" : "Close check";
 			const instruction = warmUp
-				? `Warm-up logged (a mature prerequisite: its schedule does not move). ${rating >= 3 ? "" : "It slipped: say in one line what was missing; it will come back on its own schedule. "}Now the cluster's first item.`
+				? `Warm-up logged (a mature prerequisite: its schedule does not move). ${rating >= 3 ? "" : "It slipped: say in one line what was missing; it will come back on its own schedule. "}${warmUpsLeft.length ? `Next warm-up: ${names(warmUpsLeft.slice(0, 1))}.` : "Now the cluster's first item."}`
 				: check
-				? `${check === "repair" ? "Repair check" : "Close check"} logged (never moves the schedule, and it is not the retry). ${nextStep}`
+				? `${checkLabel} logged (never moves the schedule, and it is not the retry). ${nextStep}`
 				: followUp
 				? rating >= 3
 					? followUpsLeft > 0 ? `Follow-up held (logged, not scheduled). ${climb}` : `Follow-up held (logged, not scheduled). ${nextStep}`
@@ -348,12 +368,15 @@ export function reviewTools(ctx: ReviewToolContext) {
 						? "Again: give one short repair aimed at the exact gap. Nothing is left to interleave, so then ask the retry: a DIFFERENT question about this item."
 						: `Again: give one short repair aimed at the exact gap now, but do NOT retry yet. The retry waits until ${RETRY_GAP} other items have been asked (or until none are left), so it tests retrieval rather than the repair you just gave. Then: ${nextStep}`
 					: rating >= 3 ? `${RATING_LABELS[rating]} on this rung. ${climb}` : nextStep;
-			const moved = !retry && !followUp && !check;
-			// Graduation, and a lapse out of mature (consolidation plan §4, C2).
-			const matured = moved && before && after && before.stage !== "mature" && after.stage === "mature";
-			const lapsed = moved && before && after && before.stage === "mature" && after.stage === "relearning";
+			// Graduation, and a lapse out of mature (consolidation plan §4, C2): can happen on a follow-up/close check lifting depthCap or a failed follow-up/contrast lowering it.
+			const matured = !!(before && after && before.stage !== "mature" && after.stage === "mature");
+			const lapsed = !!(before && after && before.stage === "mature" && after.stage === "relearning");
+			const sittingReview = after?.events.find((e) => e.kind === "review" && e.chatId === ctx.chatId);
+			const capped = !retry && !followUp && !check && sittingReview?.cappedBy && sittingReview.rating !== rating
+				? { scheduleRating: RATING_LABELS[sittingReview.rating], cappedBy: sittingReview.cappedBy }
+				: undefined;
 			return ok({
-				ok: true, rating: RATING_LABELS[rating], kind: attempt.role, ...(nextDue ? { nextDue } : {}),
+				ok: true, rating: RATING_LABELS[rating], ...(capped ?? {}), kind: attempt.role, ...(nextDue ? { nextDue } : {}),
 				...(after?.daysTo90 != null ? { stability: Math.round(after.daysTo90 * 10) / 10, stage: after.stage } : {}),
 				...(after ? { depthMissing: after.depthMissing } : {}),
 				...(input.confusedWith ? { linked: `${itemId} and ${input.confusedWith} are now marked confusable: consolidation will study them together and ask a contrast question.` } : {}),

@@ -4,19 +4,19 @@
 
 **One retrieval per question.** Ask a single thing: one definition, one short computation, one proof step, or one counterexample. No (a)/(b) parts. A question that needs two retrievals turns one slip into a failure on both and doubles the time.
 
-**Stale items go easy to hard.** An item marked `stale` has faded since it was taught. A hard question on it would most likely just fail and tell you nothing about what is left. Climb a ladder instead:
+**Faded items go easy to hard.** When `firstRung` is `K` (because recall has fallen below 0.7 or the statement has not yet held after teaching), a hard question would most likely just fail and tell you nothing about what is left. Climb a ladder instead:
 
-1. **First rung, always the easiest form, and only that:** "State the definition of …" or "State the theorem …, with its hypotheses" (K), or a one-step check. Nothing added: no "…and the condition", no "…and what fails if", no "…and why". Each of those is a higher rung, and bundling one in turns a held statement into a failed question. This is the graded first attempt and sets the schedule.
+1. **First rung, when `firstRung` is K, only the easiest form:** "State the definition of …" or "State the theorem …, with its hypotheses" (K), or a one-step check. Nothing added: no "…and the condition", no "…and what fails if", no "…and why". Each of those is a higher rung, and bundling one in turns a held statement into a failed question. This is the graded first attempt and sets the schedule.
 2. **Only after a clean answer** (Good or Easy), climb one rung: a short U question (which hypothesis matters, and why) or a small S computation. Grade it with `followUp: true`.
 3. **At most one more rung after that:** one key P step.
 
-**A retry stays on the rung that failed.** After an Again on a stale item's first rung, the deferred retry is another plain K question about the same item (a different statement, or the same idea asked another way), never a computation or a proof.
+**A retry stays on the rung that failed.** After an Again on the first rung, the deferred retry is another fresh question at that same rung (e.g. another plain K question when K failed), never a jump to a harder rung.
 
-Stop climbing at the first slip and say in one line what was missing. A follow-up gets no repair beyond that line and no retry. A slipped follow-up (Hard or Again) lowers the item's first attempt one step (Easy → Good, Good → Hard), so the item comes back sooner; a clean one leaves the schedule alone. `firstRung` (below) already applies this ladder: it is K whenever recall has fallen far (under 0.7) or the statement has not yet held once after teaching. Open on `firstRung` even when the item is marked `stale`: a due item whose statement has held before opens on the dimension it still needs.
+Stop climbing at the first slip and say in one line what was missing. A follow-up gets no repair beyond that line and no retry. A slipped follow-up (Hard or Again) lowers the item's first attempt one step (Easy → Good, Good → Hard), so the item comes back sooner; a clean one leaves the schedule alone.
 
-**Choose the dimension: ask the first attempt on `firstRung`.** The server sets it from the item's history:
+**Choose the dimension: always ask the first attempt on `firstRung`.** The server sets it from the item's history — follow `firstRung` even when `stale` is true (every due solid item has `stale: true`; `firstRung` already drops to K whenever recall is below 0.7 or the statement has not held yet):
 
-- It is K while the statement has not yet been retrieved after the teaching sitting, and whenever the item is `stale`. The ladder above still applies.
+- It is K while the statement has not yet been retrieved after the teaching sitting, or whenever recall has fallen below 0.7. The easy-to-hard ladder above applies.
 - After that it is the first dimension in `depthMissing`: P for a theorem, U for a definition or fact, S for a technique. The first attempt is what moves the schedule, so the schedule then tracks whether the proof or the reason survived, not only the statement.
 - With nothing missing, it rotates to the target dimension held longest ago, so strong dimensions keep their credit honest.
 - Unverified items (recall `null`: never shown, only claimed) get one K question first.

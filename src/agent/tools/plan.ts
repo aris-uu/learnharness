@@ -184,6 +184,7 @@ export function planTools(ctx: PlanToolContext, options: { mathMode?: boolean } 
 						"Every NEW id needs an entry in `concepts`: kind and statement (exactly what is tested; one concept = one testable unit). New ids must name the idea specifically (not \"definition\" or \"held\")."
 					: ""),
 			parameters: bookCourse ? bookPlanInitInput : planInitInput,
+			executionMode: "sequential",
 			execute: serverExecute("plan_init", bookCourse ? bookPlanInitInput : planInitInput, async (input: { mermaid?: string; concepts?: Array<ConceptScopeInput & { id: string }>; bookItems?: Array<{ itemId: string; conceptId: string; relation?: "same" | "variant"; variantOf?: string; learnerConfirmed?: boolean }> }) => {
 				const { chatId, chatStore } = ctx;
 				const { mermaid, concepts } = input;

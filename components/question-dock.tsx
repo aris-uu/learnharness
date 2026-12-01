@@ -600,7 +600,9 @@ function QuestionDockForm({
 	};
 	const doSubmit = () => {
 		if (!canSubmit) return;
-		onSubmit(buildAnswer(qd, captureRequest(), toolName));
+		const req = captureRequest();
+		timer.clear();
+		onSubmit(buildAnswer(qd, req, toolName));
 	};
 
 	/* ENTER SUBMITS FROM ANYWHERE (owner round 6, 2026-10-05): the same
@@ -667,7 +669,7 @@ function QuestionDockForm({
 	};
 
 	useEffect(() => {
-		if (!active || rowCount === 0) return;
+		if (!active || (rowCount === 0 && !hasConfidence)) return;
 		const onKeyDown = (e: KeyboardEvent) => {
 			// Tab is already default-prevented by provider capture; do not
 			// treat that as a claim. Eligibility, not focus alone, owns rows.
@@ -690,7 +692,7 @@ function QuestionDockForm({
 			// global ←/→ own its keyboard, so it never joins the chain.
 			// Shift+Tab falls through (the global thinking-level cycle owns
 			// it), so the shift check matters.
-			if (e.key === "Tab" && !e.shiftKey && !modded) {
+			if (rowCount > 0 && e.key === "Tab" && !e.shiftKey && !modded) {
 				e.preventDefault();
 				e.stopPropagation();
 				if (t?.closest?.("[data-kbdrow]")) thinkingRef.current?.focus();
@@ -704,14 +706,14 @@ function QuestionDockForm({
 			// Keys from a typing surface keep their meaning (arrows move
 			// the caret, space types).
 			if (typing || modded) return;
-			if (e.key === "ArrowDown") {
+			if (rowCount > 0 && e.key === "ArrowDown") {
 				e.preventDefault();
 				const next = Math.min((kbdIdx ?? -1) + 1, rowCount - 1);
 				setKbdIdx(next);
 				// Focus follows the walk while the user is IN the rows (Tab
 				// put them there) so focused and walked never diverge.
 				if (t?.closest?.("[data-kbdrow]")) focusRow(next);
-			} else if (e.key === "ArrowUp") {
+			} else if (rowCount > 0 && e.key === "ArrowUp") {
 				e.preventDefault();
 				const next = Math.max((kbdIdx ?? rowCount) - 1, 0);
 				setKbdIdx(next);
@@ -731,11 +733,11 @@ function QuestionDockForm({
 				);
 				// Confidence scrolls with the options: keep it in view.
 				confidenceRef.current?.scrollIntoView({ block: "nearest" });
-			} else if (e.key === " ") {
+			} else if (rowCount > 0 && e.key === " ") {
 				if (kbdIdx === null) return; // plain Space keeps scrolling the page
 				e.preventDefault();
 				kbdAct(kbdIdx);
-			} else if (e.key === "Enter") {
+			} else if (rowCount > 0 && e.key === "Enter") {
 				if (kbdIdx === null || !canSubmit) return;
 				e.preventDefault();
 				submit();

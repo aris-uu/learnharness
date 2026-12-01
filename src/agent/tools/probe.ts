@@ -49,6 +49,7 @@ function probeConcluded(messages: readonly LhMessage[]): boolean {
  * builds the TEACHER agent. Bare calls and refused results keep probing.
  */
 export function probeDoneTool(ctx: ProbeDoneContext): Record<string, AgentTool<any>> {
+	let concludedThisRun = false;
 	return {
 		probe_done: {
 			name: "probe_done",
@@ -65,6 +66,7 @@ export function probeDoneTool(ctx: ProbeDoneContext): Record<string, AgentTool<a
 			// The core-owned schema (contracts/probe.ts) — the SAME schema the UI
 			// parse seam (tool-parts.ts) runs, so boundary-valid ⇔ consumer-parseable.
 			parameters: probeDoneInputSchema,
+			executionMode: "sequential",
 			execute: serverExecute("probe_done", probeDoneInputSchema, async (input) => {
 				const record = ctx.chatStore.getChat(ctx.chatId);
 				if (!record) return { ok: false, error: `Chat not found: ${ctx.chatId}` };
@@ -77,9 +79,10 @@ export function probeDoneTool(ctx: ProbeDoneContext): Record<string, AgentTool<a
 							"probe_done only fires with no question outstanding.",
 					};
 				}
-				if (probeConcluded(record.messages)) {
+				if (concludedThisRun || probeConcluded(record.messages)) {
 					return { ok: false, error: "The probe is already concluded — probe_done fires exactly once." };
 				}
+				concludedThisRun = true;
 				try {
 					ctx.deliver(buildProbeHandoffSteer(ctx.chatId, ctx.handoffText?.()));
 				} catch (err) {

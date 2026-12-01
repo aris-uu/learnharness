@@ -93,22 +93,18 @@ export function problemTool(
 		executionMode: "sequential",
 		prepareArguments: (args: unknown) => {
 			const healed = healEncodedArguments(args, problemInputObject);
+			if (!healed || typeof healed !== "object" || Array.isArray(healed)) return healed as never;
 			// TARGET NORMALIZATION (owner round 9): names silently become ids —
 			// the RECORD carries canonical ids (the mastery trace groups on
 			// them); unresolvable strings pass through for execute to reject.
 			// UNTAGGED PROBLEMS (owner round 12): an explicit empty list is
 			// the model saying "no targets" — healed AWAY, so the record's
 			// canonical form is tagged-or-absent, never [].
-			if (!graphNodes) {
-				const bare = (healed as { target?: unknown }).target;
-				return Array.isArray(bare) && bare.length === 0
-					? ({ ...(healed as Record<string, unknown>), target: undefined } as never)
-					: (healed as never);
-			}
 			const target = (healed as { target?: unknown }).target;
-			if (!Array.isArray(target) || target.length === 0) {
+			if (Array.isArray(target) && target.length === 0) {
 				return { ...(healed as Record<string, unknown>), target: undefined } as never;
 			}
+			if (!graphNodes || !Array.isArray(target)) return healed as never;
 			const list = graphNodes();
 			const normalized = target.map((t) =>
 				typeof t === "string" ? (resolveTargetId(t, list) ?? t) : t,
@@ -183,9 +179,12 @@ export function concludeTool(gate: PracticeGate): AgentTool<typeof concludeInput
 		parameters: concludeInputObject,
 		prepareArguments: (args: unknown) => healEncodedArguments(args, concludeInputObject) as never,
 		executionMode: "sequential",
-		execute: async (_toolCallId, _input) => {
+		execute: async (_toolCallId, input) => {
 			if (!gate.problemActive) {
 				return invalidInputResult("conclude", ["no active problem to conclude — pose one first"]);
+			}
+			if (input.outcome === "dismissed") {
+				return invalidInputResult("conclude", ['outcome "dismissed" is synthesized by the host and cannot be chosen by the model.']);
 			}
 			gate.problemActive = false;
 			return concludeResult();

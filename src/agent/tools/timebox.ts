@@ -9,6 +9,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
 import type { ChatStore } from "../../core/ports.ts";
 import { evidenceFromMessages } from "../../core/math-evidence.ts";
+import { asEvidence } from "../../core/memory/items.ts";
 import type { SessionGoal } from "../../core/session-clock.ts";
 import type { MathStore } from "../../core/math-concepts.ts";
 import type { FsrsWeightsStore } from "../../core/memory/fsrs.ts";
@@ -59,6 +60,7 @@ export function timeboxTools(ctx: { chatId: string; chatStore: ChatStore; course
 			label: SET_GOALS_TOOL,
 			description: "Set this time-boxed sitting's 1–3 goals, sized to the budget, right after plan_init. They are shown to the learner above the map. Changing goals later needs the learner's agreement (learnerAgreed).",
 			parameters: setGoalsInput,
+			executionMode: "sequential",
 			execute: serverExecute(SET_GOALS_TOOL, setGoalsInput, async ({ goals, learnerAgreed }) => {
 				const chat = record();
 				if (!chat) return { ok: false, error: `Chat not found: ${ctx.chatId}` };
@@ -89,6 +91,7 @@ export function timeboxTools(ctx: { chatId: string; chatStore: ChatStore; course
 			label: CLOSE_SESSION_TOOL,
 			description: "End this time-boxed sitting after the close ritual (one blank-page retrieval per goal). Give a verdict per goal and the hand-off. \"met\" needs credited evidence on EVERY node of the goal in this session; a goal with an untaught or uncredited node is partial. A consolidation sitting needs a close check (record_review with check: \"close\") on every item it attempted, unless closeChecksSkipped says why not. Afterwards the session is read-only and the learner continues in a new one seeded with the hand-off.",
 			parameters: closeInput,
+			executionMode: "sequential",
 			execute: serverExecute(CLOSE_SESSION_TOOL, closeInput, async ({ verdicts, handoff, closeChecksSkipped, contrastSkipped }) => {
 				const chat = record();
 				if (!chat) return { ok: false, error: `Chat not found: ${ctx.chatId}` };
@@ -98,9 +101,11 @@ export function timeboxTools(ctx: { chatId: string; chatStore: ChatStore; course
 				const byId = new Map(verdicts.map((v) => [v.goalId, v.status]));
 				const missing = goals.filter((g) => !byId.has(g.id)).map((g) => g.id);
 				if (missing.length) return { ok: false, error: `Give a verdict for every goal; missing: ${missing.join(", ")}.` };
-				const evidence = evidenceFromMessages(chat.messages);
-				// Standard-mode sessions record no evidence: the check applies in math mode only.
-				if (evidence.length > 0) {
+				const evidence = ctx.mathStore
+					? ctx.mathStore.attempts().filter((a) => a.chatId === ctx.chatId && !a.implicit).map(asEvidence)
+					: evidenceFromMessages(chat.messages);
+				// Standard-mode sessions record no evidence: enforce whenever math mode is on (even with 0 evidence) or evidence exists.
+				if (chat.settings?.profile === "math" || evidence.length > 0) {
 					// MET MEANS EVERY NODE (owner, 2026-11-21): one credited node let a
 					// goal with an untaught node and a partial blank-page answer pass.
 					const uncredited = (g: SessionGoal) => g.nodeIds.filter((id) => !evidence.some((e) => e.nodeId === id && CREDITED.has(e.outcome) && e.hints <= 1));
@@ -113,15 +118,17 @@ export function timeboxTools(ctx: { chatId: string; chatStore: ChatStore; course
 					const owed = [...new Set(here.filter((a) => a.role === "attempt").map((a) => a.conceptId))].filter((id) => !closed.has(id));
 					if (owed.length) return { ok: false, error: `No blank-page close check yet on: ${owed.join(", ")}. Ask one per item and grade it with record_review check: "close", or pass closeChecksSkipped with the reason.` };
 				}
-				// B2: a pair confused before gets its side-by-side question before the sitting closes.
-				if (chat.kind === "review" && chat.settings?.consolidate && ctx.mathStore && !contrastSkipped) {
+				// B2: a pair confused before gets its side-by-side question before any review/consolidation sitting closes.
+				if (chat.kind === "review" && ctx.mathStore && !contrastSkipped) {
 					const partners = pickedItems(chat.messages)?.contrastPartners ?? [];
 					const owedPairs = owedContrasts(ctx.mathStore.graph(), ctx.mathStore.attempts(), ctx.chatId, partners);
 					if (owedPairs.length) return { ok: false, error: `Required contrast not asked yet: ${owedPairs.map((p) => `${p.itemId} vs ${p.partner}`).join("; ")}. Ask one side-by-side question and grade it with record_review check: "contrast", pairWith, or pass contrastSkipped with the reason.` };
 				}
 				const closedGoals = goals.map((g) => ({ ...g, status: byId.get(g.id) ?? g.status }));
-				const closedAt = new Date().toISOString();
-				ctx.chatStore.saveSettings(ctx.chatId, { ...chat.settings, timebox: { ...state, goals: closedGoals, handoff, closedAt } });
+				const closedNow = Date.now();
+				const closedAt = new Date(closedNow).toISOString();
+				const breaks = state.breaks?.map(([s, e]): [number, number | null] => (e === null ? [s, closedNow] : [s, e]));
+				ctx.chatStore.saveSettings(ctx.chatId, { ...chat.settings, timebox: { ...state, ...(breaks ? { breaks } : {}), goals: closedGoals, handoff, closedAt } });
 				// The course keeps the sitting's verdicts and hand-off (course-plans-plan.md §4).
 				const p = ports();
 				if (p) { try { syncSitting(p, ctx.chatId); } catch (error) { console.error(`[course] sitting sync failed for ${ctx.chatId}:`, error); } }

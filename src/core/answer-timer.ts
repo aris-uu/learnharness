@@ -32,9 +32,9 @@ export const ANSWER_TIMER_KEY_PREFIX = "lh:answer-timer:";
  *  pruned after a week. */
 export const ANSWER_TIMER_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Keyed by the pending question's key (PendingQuestion.key): the
- *  toolCallId, or the occurrence triple when a call id repeats. */
-export const answerTimerKey = (questionKey: string): string => ANSWER_TIMER_KEY_PREFIX + questionKey;
+/** Keyed by the pending question's key (PendingQuestion.key), optionally scoped by chatId to prevent cross-chat collisions on sequential toolCallIds. */
+export const answerTimerKey = (questionKey: string, chatId?: string): string =>
+	ANSWER_TIMER_KEY_PREFIX + (chatId ? `${chatId}:${questionKey}` : questionKey);
 
 export const startAnswerTimer = (now: number): AnswerTimerState => ({ elapsedMs: 0, runningSince: now });
 
