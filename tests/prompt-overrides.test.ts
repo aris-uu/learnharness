@@ -179,7 +179,9 @@ describe("the source-derived segment list", () => {
 			[
 				"system-prompt.md",
 				"prober/10-probe-doctrine.md",
+				"shared/05-user-info.md",
 				"shared/10-voice.md",
+				"shared/12-tutor-persona.md",
 				"shared/15-accuracy.md",
 				"shared/16-mental-model.md",
 				"shared/20-question-tools.md",
@@ -421,7 +423,7 @@ describe("Practice settings API and effective prompt loading", () => {
 		}
 		assert.deepEqual(view.practice.map((s: { path: string }) => s.path), [
 			"practice/00-base.md", "practice/10-doctrine.md",
-			"shared/10-voice.md", "shared/15-accuracy.md", "shared/16-mental-model.md", "shared/35-side-conversations.md", "shared/40-formatting.md",
+			"shared/05-user-info.md", "shared/10-voice.md", "shared/12-tutor-persona.md", "shared/15-accuracy.md", "shared/16-mental-model.md", "shared/35-side-conversations.md", "shared/40-formatting.md",
 		]);
 		assert.ok(!view.practice.some((s: { path: string }) => s.path === "system-prompt.md"));
 	});
@@ -463,12 +465,12 @@ describe("Practice settings API and effective prompt loading", () => {
 	}
 
 	it("shared edits reach exactly their runtime members, never adding the teaching base to Practice", () => {
-		const defaults = Object.fromEntries((["teacher", "prober", "practice"] as const).map((kind) => [kind, teacherAgent.composeInstructions(kind)]));
-		for (const segment of ["system-prompt.md", "shared/10-voice.md", "shared/20-question-tools.md"]) {
+		const defaults = Object.fromEntries((["teacher", "prober", "practice", "reviewer"] as const).map((kind) => [kind, teacherAgent.composeInstructions(kind)]));
+		for (const segment of ["system-prompt.md", "shared/05-user-info.md", "shared/10-voice.md", "shared/12-tutor-persona.md", "shared/20-question-tools.md"]) {
 			const text = `SYNTHETIC SHARED OVERRIDE ${segment}`;
 			promptOverrides.writeOverride(segment, text);
 			try {
-				for (const kind of ["teacher", "prober", "practice"] as const) {
+				for (const kind of ["teacher", "prober", "practice", "reviewer"] as const) {
 					const member = effectivePromptSegments(kind, {}).some((s) => s.path === segment);
 					const composed = teacherAgent.composeInstructions(kind, { [segment]: true });
 					assert.equal(composed.includes(text), member);

@@ -7,4 +7,4 @@ Use `explain` for every review question and `ask_user_question` only for genuine
 - **`correctAnswer`** is the full answer with its reasoning, committed before the learner sees the question. Never revise it after seeing the attempt.
 - **Set `conceal: true`** on every question.
 - **Read both thinking channels.** `thinking` and `thinkingWhileReading` may be dictated, so read them leniently for transcription noise.
-- Answers carry `elapsedSeconds` (active time on the question) and usually `confidence` (0–100, his stated probability of being right). Copy both into `record_review`.
+- Answers carry `elapsedSeconds` (active time on the question) and usually `confidence` (0–100, their stated probability of being right). Copy both into `record_review`.

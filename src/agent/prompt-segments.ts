@@ -41,10 +41,10 @@ const PROMPTS_DIR = path.join(PATHS.root, "src", "agent", "prompts");
  *  truth contract, and the thinking-fields doctrine are ONE law across
  *  every agent. The question/confidence/file mechanics stay out
  *  (practice has no such tools). */
-const PRACTICE_SHARED_FRAGMENTS = ["10-voice.md", "15-accuracy.md", "16-mental-model.md", "35-side-conversations.md", "40-formatting.md"];
+const PRACTICE_SHARED_FRAGMENTS = ["05-user-info.md", "10-voice.md", "12-tutor-persona.md", "15-accuracy.md", "16-mental-model.md", "35-side-conversations.md", "40-formatting.md"];
 /** The reviewer (retention mode, 2026-11-18) composes like practice: its own
  *  directory plays the base; the teaching base and plan doctrine stay out. */
-const REVIEWER_SHARED_FRAGMENTS = ["10-voice.md", "15-accuracy.md", "25-confidence.md", "35-side-conversations.md", "40-formatting.md"];
+const REVIEWER_SHARED_FRAGMENTS = ["05-user-info.md", "10-voice.md", "12-tutor-persona.md", "15-accuracy.md", "25-confidence.md", "35-side-conversations.md", "40-formatting.md"];
 
 /** Absolute path for an override file (unchecked — validate first). */
 function overrideFileFor(segmentPath: string): string {
