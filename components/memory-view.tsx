@@ -156,7 +156,7 @@ export function MemoryTable({ view, filter, action }: { view: MemoryView; filter
 							<th className="py-2 pr-3 font-normal">Recall now</th>
 							<th className="py-2 pr-3 font-normal">Curve</th>
 							<th className="py-2 pr-3 font-normal">Due</th>
-							<th className="py-2 pr-3 font-normal">Stability</th>
+							<th className="py-2 pr-3 font-normal">Interval</th>
 							<th className="py-2 pr-3 font-normal">Credited</th>
 							<th className="py-2 font-normal"><span className="sr-only">Actions</span></th>
 						</tr>
@@ -176,7 +176,9 @@ export function MemoryTable({ view, filter, action }: { view: MemoryView; filter
 								</td>
 								<td className="py-2 pr-3"><RecallSparkline item={item} now={view.now} retention={view.retention} /></td>
 								<td className="py-2 pr-3 text-xs">{item.status === "unverified" ? "verify" : relativeDays(view.now, Date.parse(item.dueAt))}</td>
-								<td className="py-2 pr-3 font-mono text-xs tabular-nums">{item.daysTo90 != null ? `${item.daysTo90.toFixed(1)}d` : "—"}</td>
+								<td className="py-2 pr-3 font-mono text-xs tabular-nums" title={item.daysTo90 != null ? `90% stability: ${item.daysTo90.toFixed(1)}d` : undefined}>
+									{item.scheduledDays != null ? `${item.scheduledDays.toFixed(1)}d` : item.daysTo90 != null ? `${item.daysTo90.toFixed(1)}d` : "—"}
+								</td>
 								<td className="py-2 pr-3 font-mono text-xs">{item.credited.join(" ") || "—"}</td>
 								<td className="py-2"><ConceptActions id={item.id} title={item.title} retired={item.retired} others={others.filter((o) => o.id !== item.id)} /></td>
 							</tr>

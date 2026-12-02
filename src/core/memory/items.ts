@@ -22,23 +22,31 @@
 import { MATH_DIMENSIONS, nodeStatus, type MathDimension, type MathEvidence, type MathNodeStatus, type MathOutcome } from "../math-evidence.ts";
 import { type Attempt, type Concept, type ConceptGraph, type ConceptKind, type MathStore, type UnverifiedNote } from "../math-concepts.ts";
 import { fencedDimensionsFor, foldGaps, type GapEvent, type GapSummary } from "../math-gaps.ts";
-import { daysTo90, dueAt, rateFsrs, retrievabilityAt, type FsrsRating, type FsrsState, type FsrsWeights, type TrainingReview } from "./fsrs.ts";
+import { daysTo90, dueAt, intervalDays, rateFsrs, retrievabilityAt, type FsrsRating, type FsrsState, type FsrsWeights, type TrainingReview } from "./fsrs.ts";
 
 /** Recall probability the schedule aims to keep each item above. Lower
  *  than flashcards' 0.90: a fresh tutor-made question is harder than a
  *  fixed card, and each review costs a model turn. */
 export const DEFAULT_DESIRED_RETENTION = 0.85;
 /** Anki's "mature" line (docs/consolidation-sessions-plan.md): only mature
- *  items are reviewed; younger ones go to consolidation sittings. Measured as
- *  days until recall falls to 90% (daysTo90). */
+ *  items are reviewed; younger ones go to consolidation sittings. Measured on
+ *  the scheduled interval at desired retention (intervalDays >= 21) once the
+ *  item's depth target is met. */
 export const MATURE_STABILITY_DAYS = 21;
-/** learning: young or never verified. mature: daysTo90 ≥ 21. relearning: was
- *  mature once and has fallen back after a lapse (consolidation takes it). */
+/** learning: young, missing depth, or never verified. mature: scheduled interval ≥ 21d
+ *  with no depthMissing. relearning: was mature once and has fallen back after a lapse. */
 export type MemoryStage = "learning" | "mature" | "relearning";
 
-export function memoryStage(item: { state?: FsrsState | null; daysTo90?: number | null; everMature?: boolean }, weights?: FsrsWeights): MemoryStage {
-	const days = item.state ? (typeof item.daysTo90 === "number" ? item.daysTo90 : daysTo90(item.state, weights)) : null;
-	if (days !== null && days >= MATURE_STABILITY_DAYS) return "mature";
+export function memoryStage(
+	item: { state?: FsrsState | null; scheduledDays?: number | null; daysTo90?: number | null; depthMissing?: readonly MathDimension[]; everMature?: boolean },
+	weights?: FsrsWeights,
+	retention = DEFAULT_DESIRED_RETENTION,
+): MemoryStage {
+	const days = item.state
+		? (typeof item.scheduledDays === "number" ? item.scheduledDays : intervalDays(item.state, retention, weights))
+		: null;
+	const depthOk = !(item.depthMissing && item.depthMissing.length > 0);
+	if (days !== null && days >= MATURE_STABILITY_DAYS && depthOk) return "mature";
 	return item.everMature ? "relearning" : "learning";
 }
 
@@ -212,8 +220,10 @@ export interface MemoryItem {
 }
 
 export interface MemoryItemSnapshot extends MemoryItem {
-	/** Days from the last review until recall falls to 90% (the shown "stability"); null without a schedule. */
+	/** Days from the last review until recall falls to 90% (FSRS stability); null without a schedule. */
 	daysTo90: number | null;
+	/** Scheduled interval in days at the desired retention (used for the mature threshold); null without a schedule. */
+	scheduledDays: number | null;
 	/** Recall probability now (0 for unverified items, which are due now). */
 	retrievability: number;
 	dueAt: string;
@@ -273,12 +283,34 @@ export function replay(events: readonly MemoryEvent[], weights?: FsrsWeights, im
 	return state ?? undefined;
 }
 
+/**
+ * When a concept's 12-hour initial-encoding window started.
+ * - If the concept has a `teach` or `probe` attempt, encoding started at that
+ *   first teaching attempt (so credit inside 12h of teaching counts as encoding,
+ *   not retention).
+ * - If the concept has NO `teach`/`probe` attempt (e.g. a migrated `unverified`
+ *   concept verified for the first time in a review or consolidation sitting),
+ *   anchor on its earliest unverified note if any, otherwise `-Infinity` so
+ *   that review/consolidation verification immediately counts as retention.
+ */
+export function encodingAnchorMs(attempts: readonly Attempt[], unverifiedNotes: readonly UnverifiedNote[] = []): number | null {
+	const teaching = attempts
+		.filter((a) => (a.source === "teach" || a.source === "probe") && a.outcome !== "learner_override" && a.outcome !== "untaught" && Number.isFinite(ms(a.at)))
+		.sort((a, b) => ms(a.at) - ms(b.at));
+	if (teaching.length > 0) return ms(teaching[0]!.at);
+	const graded = attempts.filter((a) => a.outcome !== "learner_override" && a.outcome !== "untaught" && Number.isFinite(ms(a.at)));
+	if (graded.length === 0) return null;
+	const noteTimes = unverifiedNotes.map((n) => ms(n.at)).filter(Number.isFinite);
+	return noteTimes.length > 0 ? Math.min(...noteTimes) : -Infinity;
+}
+
 /** A concept's own events by the schedule rule (1–2), capped by failed follow-ups, then by depth and failed contrasts (when `kind` is given). */
 export function conceptEvents(
 	conceptId: string,
 	attempts: readonly Attempt[],
 	kind?: ConceptKind,
 	fenced: readonly MathDimension[] = [],
+	unverifiedNotes: readonly UnverifiedNote[] = [],
 ): { events: MemoryEvent[]; seed: ReturnType<typeof seedFor>; unverified: boolean } {
 	const sorted = [...attempts].filter((a) => Number.isFinite(ms(a.at))).sort((a, b) => ms(a.at) - ms(b.at));
 	// Group consecutive runs by chatId so reopening an earlier chat after a later sitting
@@ -315,8 +347,8 @@ export function conceptEvents(
 		}
 	}
 	const capped = capByFollowUps(events.sort((a, b) => ms(a.at) - ms(b.at)));
-	const firstGraded = sorted.find((a) => a.outcome !== "learner_override" && a.outcome !== "untaught") ?? sorted[0];
-	return { events: kind && firstGraded ? capByDepth(capped, kind, ms(firstGraded.at), fenced) : capped, seed: firstSeed, unverified };
+	const anchor = encodingAnchorMs(sorted, unverifiedNotes);
+	return { events: kind && anchor !== null ? capByDepth(capped, kind, anchor, fenced) : capped, seed: firstSeed, unverified };
 }
 
 /**
@@ -370,6 +402,9 @@ export function memoryItems(graph: ConceptGraph, attempts: readonly Attempt[], o
 		(byConcept.get(a.conceptId) ?? byConcept.set(a.conceptId, []).get(a.conceptId)!).push(a);
 	}
 	const foldedGaps = options.gaps?.length ? foldGaps(options.gaps) : [];
+	const notesBy = new Map<string, UnverifiedNote[]>();
+	for (const n of options.unverified ?? []) (notesBy.get(n.conceptId) ?? notesBy.set(n.conceptId, []).get(n.conceptId)!).push(n);
+	const retention = options.retention ?? DEFAULT_DESIRED_RETENTION;
 	const eventsBy = new Map<string, MemoryEvent[]>();
 	const meta = new Map<string, ReturnType<typeof conceptEvents>>();
 	const attemptedIn = new Map<string, Set<string>>();
@@ -377,14 +412,12 @@ export function memoryItems(graph: ConceptGraph, attempts: readonly Attempt[], o
 	for (const [id, list] of byConcept) {
 		const fenced = foldedGaps.length ? fencedDimensionsFor(foldedGaps, id) : [];
 		if (fenced.length) fencedBy.set(id, fenced);
-		const result = conceptEvents(id, list, graph.concepts[id]?.kind ?? "fact", fenced);
+		const result = conceptEvents(id, list, graph.concepts[id]?.kind ?? "fact", fenced, notesBy.get(id) ?? []);
 		meta.set(id, result);
 		eventsBy.set(id, result.events);
 		attemptedIn.set(id, new Set(list.filter((a) => a.outcome !== "untaught").map((a) => a.chatId)));
 	}
 	const implicit = options.implicitCredit ? implicitEvents(graph, eventsBy, attemptedIn, options) : new Map<string, MemoryEvent[]>();
-	const notesBy = new Map<string, UnverifiedNote[]>();
-	for (const n of options.unverified ?? []) (notesBy.get(n.conceptId) ?? notesBy.set(n.conceptId, []).get(n.conceptId)!).push(n);
 
 	const items: MemoryItem[] = [];
 	const ids = new Set([...byConcept.keys(), ...notesBy.keys()]);
@@ -394,7 +427,11 @@ export function memoryItems(graph: ConceptGraph, attempts: readonly Attempt[], o
 		const m = meta.get(id);
 		if (list.length && !m?.events.length && !m?.unverified && m?.seed === null) continue; // skipped or untaught only
 		const events = [...(m?.events ?? []), ...(implicit.get(id) ?? [])].sort((a, b) => ms(a.at) - ms(b.at));
-		// Track whether it was ever mature, replaying step by step.
+		const evidence = evidenceOf(list);
+		const kind = concept?.kind ?? "fact";
+		const fenced = fencedBy.get(id) ?? [];
+		const anchor = encodingAnchorMs(list, notesBy.get(id) ?? []);
+		// Track whether it was ever mature (scheduled interval ≥ 21d with depth target met), replaying step by step.
 		let state: FsrsState | null = null;
 		let everMature = false;
 		for (const e of events) {
@@ -402,13 +439,12 @@ export function memoryItems(graph: ConceptGraph, attempts: readonly Attempt[], o
 			const at = ms(e.at);
 			if (!Number.isFinite(at)) continue;
 			state = rateFsrs(state, e.rating, at, options.weights);
-			if (daysTo90(state, options.weights) >= MATURE_STABILITY_DAYS) everMature = true;
+			if (intervalDays(state, retention, options.weights) >= MATURE_STABILITY_DAYS) {
+				const retainedAt = anchor !== null ? retainedDims(m?.events ?? [], anchor, at, e.chatId, id) : [];
+				if (depthMissingFor(kind, retainedAt, fenced).length === 0) everMature = true;
+			}
 		}
-		const evidence = evidenceOf(list);
-		const kind = concept?.kind ?? "fact";
-		const fenced = fencedBy.get(id) ?? [];
-		const firstGraded = list.find((a) => a.outcome !== "learner_override" && a.outcome !== "untaught") ?? list[0];
-		const retained = firstGraded ? retainedDims(m?.events ?? [], ms(firstGraded.at), Infinity, undefined, id) : [];
+		const retained = anchor !== null ? retainedDims(m?.events ?? [], anchor, Infinity, undefined, id) : [];
 		const chatIds = [...new Set([...list.map((a) => a.chatId), ...(notesBy.get(id) ?? []).map((n) => n.chatId)])];
 		items.push({
 			id,
@@ -439,20 +475,22 @@ export function memoryItems(graph: ConceptGraph, attempts: readonly Attempt[], o
 /** An item's curve read at `nowMs`. */
 export function snapshotItem(item: MemoryItem, nowMs: number, retention = DEFAULT_DESIRED_RETENTION, weights?: FsrsWeights): MemoryItemSnapshot {
 	if (!item.state) {
-		return { ...item, daysTo90: null, retrievability: 0, dueAt: new Date(nowMs).toISOString(), due: !item.retired, stale: false, stage: memoryStage(item, weights) };
+		return { ...item, daysTo90: null, scheduledDays: null, retrievability: 0, dueAt: new Date(nowMs).toISOString(), due: !item.retired, stale: false, stage: memoryStage(item, weights, retention) };
 	}
 	const r = retrievabilityAt(item.state, nowMs, weights);
 	const lastRating = [...item.events].reverse().find((e) => moves(e, true))?.rating;
 	const due = dueAt(item.state, retention, lastRating, undefined, weights);
 	const days = daysTo90(item.state, weights);
+	const scheduled = intervalDays(item.state, retention, weights);
 	return {
 		...item,
 		daysTo90: days,
+		scheduledDays: scheduled,
 		retrievability: r,
 		dueAt: new Date(due).toISOString(),
 		due: !item.retired && nowMs >= due,
 		stale: !item.retired && item.mastery === "solid" && r < retention,
-		stage: memoryStage({ ...item, daysTo90: days }, weights),
+		stage: memoryStage({ ...item, daysTo90: days, scheduledDays: scheduled }, weights, retention),
 	};
 }
 

@@ -490,4 +490,36 @@ describe("R1 discovery, R5 close_session teachNext, and R6–R7 lifecycle & UI",
 		assert.match(html, /density of orbits/);
 		assert.match(html, /Reopen/);
 	});
+
+	it("unverified concepts verified in consolidation are not trapped in the 12h encoding window and mature on scheduled interval", () => {
+		const graph = graphOf([
+			concept("hausdorff-def", { kind: "definition" }),
+			concept("fd-second", { kind: "fact" }),
+		]);
+		const unverified = [
+			{ id: "u1", conceptId: "hausdorff-def", chatId: "old_teach", at: iso(T0), dimension: "K" as const, note: "claimed" },
+			{ id: "u2", conceptId: "fd-second", chatId: "old_teach", at: iso(T0), dimension: "K" as const, note: "claimed" },
+		];
+		const attempts = [
+			attempt("hausdorff-def", iso(T0 + 10 * DAY), { chatId: "c_cons", source: "consolidate", role: "attempt", dimension: "K", outcome: "correct", hints: 0, rating: 4 }),
+			attempt("hausdorff-def", iso(T0 + 10 * DAY + 60_000), { chatId: "c_cons", source: "consolidate", role: "followup", dimension: "U", outcome: "correct", hints: 0, rating: 4 }),
+			attempt("fd-second", iso(T0 + 10 * DAY), { chatId: "c_cons", source: "consolidate", role: "attempt", dimension: "K", outcome: "correct", hints: 0, rating: 4 }),
+		];
+		const store = memoryMathStore({ graph, attempts, unverified });
+		const snap = storeSnapshot(store, T0 + 10 * DAY + 120_000);
+		const haus = snap.find((s) => s.id === "hausdorff-def")!;
+		const fd = snap.find((s) => s.id === "fd-second")!;
+
+		// hausdorff-def passed both K and U in consolidation -> retained ["K", "U"], uncapped Easy, mature!
+		assert.deepEqual(haus.retained, ["K", "U"]);
+		assert.deepEqual(haus.depthMissing, []);
+		assert.ok((haus.daysTo90 ?? 0) > 20, `expected uncapped stability, got ${haus.daysTo90}`);
+		assert.ok((haus.scheduledDays ?? 0) >= 21);
+		assert.equal(haus.stage, "mature");
+
+		// fd-second passed K only -> K is retained (not lost to encoding window), only U remains missing -> stays learning
+		assert.deepEqual(fd.retained, ["K"]);
+		assert.deepEqual(fd.depthMissing, ["U"]);
+		assert.equal(fd.stage, "learning");
+	});
 });

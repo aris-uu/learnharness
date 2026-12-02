@@ -162,7 +162,7 @@ describe("memory items from the attempt log", () => {
 	});
 
 	it("a mature concept that fails a review is relearning, not learning", () => {
-		const reviews = [3, 12, 40, 110].map((d, i) => record({ id: `s${i}`, chatId: `r${i}`, source: "review", at: iso(T0 + d * DAY), rating: 3 }));
+		const reviews = [3, 12, 40, 110].map((d, i) => record({ id: `s${i}`, chatId: `r${i}`, source: "review", dimension: i === 1 ? "U" : "K", at: iso(T0 + d * DAY), rating: 3 }));
 		const base = [record({ id: "k0" }), record({ id: "u0", dimension: "U", at: iso(T0 + DAY) }), ...reviews];
 		const [mature] = memorySnapshot(graph, base, T0 + 111 * DAY);
 		assert.equal(mature!.stage, "mature");

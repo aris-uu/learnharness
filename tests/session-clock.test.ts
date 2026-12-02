@@ -19,16 +19,16 @@ test("the clock's phase follows the budget", () => {
 	assert.match(timeboxDoctrine(45), /45 active minutes/);
 });
 
-test("items are mature from 21 days to 90% recall", () => {
+test("items are mature from 21 scheduled days (with depth met)", () => {
 	assert.equal(memoryStage({ state: null }), "learning");
-	const state = rateFsrs(null, 3, 0);
-	assert.equal(memoryStage({ state, daysTo90: MATURE_STABILITY_DAYS - 0.1 }), "learning");
-	assert.equal(memoryStage({ state, daysTo90: MATURE_STABILITY_DAYS }), "mature");
-	// Without a snapshot's daysTo90 it is computed: a first Good is young, an Easy-built history is not.
-	assert.equal(memoryStage({ state }), daysTo90(state) >= MATURE_STABILITY_DAYS ? "mature" : "learning");
-	assert.equal(memoryStage({ state }), "learning");
-	let grown = state;
-	for (let i = 0; i < 3; i++) grown = rateFsrs(grown, 4, grown.lastReview + intervalDays(grown, 0.9) * 86_400_000);
+	const hard = rateFsrs(null, 2, 0);
+	assert.equal(memoryStage({ state: hard, scheduledDays: MATURE_STABILITY_DAYS - 0.1 }), "learning");
+	assert.equal(memoryStage({ state: hard, scheduledDays: MATURE_STABILITY_DAYS }), "mature");
+	assert.equal(memoryStage({ state: hard, scheduledDays: MATURE_STABILITY_DAYS, depthMissing: ["U"] }), "learning");
+	// Without a snapshot's scheduledDays it is computed from intervalDays at desired retention: a Hard seed is young, an Easy-built history is mature.
+	assert.equal(memoryStage({ state: hard }), "learning");
+	let grown = hard;
+	for (let i = 0; i < 3; i++) grown = rateFsrs(grown, 4, grown.lastReview + intervalDays(grown, 0.85) * 86_400_000);
 	assert.equal(memoryStage({ state: grown }), "mature");
 });
 
