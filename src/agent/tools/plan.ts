@@ -13,7 +13,9 @@ import {
 	CONCEPT_KINDS, newConceptIdProblem, sanitizeChecks, scopeProblems, similarConcepts, withEdges,
 	type Concept, type ConceptScopeInput, type MathStore,
 } from "../../core/math-concepts.ts";
+import { foldGaps, newGapEventId, openGapsFor } from "../../core/math-gaps.ts";
 import { storeSnapshot } from "../../core/memory/items.ts";
+import { recordGapEntry } from "./gaps.ts";
 import type { BookStore } from "../../core/book.ts";
 import { bookContextOf, bookItemsInput, bookPlan, positionNote } from "./book.ts";
 
@@ -235,6 +237,50 @@ export function planTools(ctx: PlanToolContext, options: { mathMode?: boolean } 
 							? budgetPlanWarnings(next.nodes.map((n) => n.id), record.messages, budget + (record.settings?.timebox?.extendedMin ?? 0), options.mathMode === true, successfulPlanInits(record.messages), conceptPlan?.held ?? (() => false))
 							: options.mathMode ? mathPlanWarnings(next.nodes.length, successfulPlanInits(record.messages)) : [];
 					if (conceptPlan) conceptPlan.commit();
+					// R6: dropping an uncredited plan node marks it `declined`; planning a node with open gaps marks them `planned`.
+					const declinedNodes: string[] = [];
+					const plannedGaps: Array<{ gapId: string; conceptId?: string; scope: string }> = [];
+					if ((options.mathMode || book) && ctx.mathStore) {
+						const t = Date.now();
+						const at = new Date(t).toISOString();
+						const nextIds = new Set(next.nodes.map((n) => n.id));
+						const prevNodes = record.tree?.nodes ?? [];
+						const sittingAttempts = ctx.mathStore.attempts().filter((a) => a.chatId === chatId && !a.implicit);
+						const creditedHere = new Set(
+							sittingAttempts
+								.filter((a) => (a.outcome === "correct" || a.outcome === "correct_slow") && a.hints <= 1)
+								.map((a) => a.conceptId),
+						);
+						for (const oldNode of prevNodes) {
+							if (nextIds.has(oldNode.id) || creditedHere.has(oldNode.id) || conceptPlan?.held(oldNode.id)) continue;
+							recordGapEntry(ctx.mathStore, chatId, {
+								kind: "declined",
+								conceptId: oldNode.id,
+								scope: oldNode.title,
+								source: "learner",
+								reason: "Dropped from session plan map.",
+							}, t);
+							declinedNodes.push(oldNode.id);
+						}
+						const folded = foldGaps(ctx.mathStore.gaps());
+						const plannedSeen = new Set<string>();
+						for (const node of next.nodes) {
+							for (const g of openGapsFor(folded, node.id)) {
+								if (plannedSeen.has(g.gapId)) continue;
+								plannedSeen.add(g.gapId);
+								if (g.status === "open") {
+									ctx.mathStore.appendGap({
+										id: newGapEventId(t),
+										op: "plan",
+										gapId: g.gapId,
+										at,
+										chatId,
+									});
+								}
+								plannedGaps.push({ gapId: g.gapId, ...(g.conceptId ? { conceptId: g.conceptId } : {}), scope: g.scope });
+							}
+						}
+					}
 					chatStore.saveTree(chatId, next);
 					if (ports && course) saveCourseMap(ports, course, next, chatId);
 					if (book) book.commit();
@@ -249,6 +295,8 @@ export function planTools(ctx: PlanToolContext, options: { mathMode?: boolean } 
 							reminder: PLAN_NODE_IDS_REMINDER,
 							...(conceptPlan?.reused.length ? { reusedConcepts: conceptPlan.reused, reuseNote: "These ids already existed: their evidence and memory carry over. If one is a different idea that only shares the id, rename that node and re-call plan_init." } : {}),
 							...(conceptPlan?.similar.length ? { possibleDuplicates: conceptPlan.similar } : {}),
+							...(plannedGaps.length ? { plannedGaps } : {}),
+							...(declinedNodes.length ? { declinedNodes } : {}),
 							...(warnings.length > 0 && !book ? { scopeWarnings: warnings } : {}),
 							...(book ? { book: positionNote({ chatId, chatStore, courseStore: ctx.courseStore!, ...(ctx.bookStore ? { bookStore: ctx.bookStore } : {}), ...(ctx.mathStore ? { mathStore: ctx.mathStore } : {}) }) } : {}),
 						}),

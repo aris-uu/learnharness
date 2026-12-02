@@ -7,10 +7,10 @@
  * docs/global-concepts-plan.md §4.
  */
 import Link from "next/link";
-import type { MemoryView, MemoryViewItem } from "@/src/core";
+import type { MemoryView, MemoryViewGap, MemoryViewItem } from "@/src/core";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { ConceptActions, ImplicitCreditToggle } from "@/components/memory-actions";
+import { ConceptActions, GapRowActions, ImplicitCreditToggle } from "@/components/memory-actions";
 
 const STAGE_LABEL = { learning: "learning", mature: "mature", relearning: "relearning" } as const;
 /** The stage column (C5): learning and relearning go to consolidation, mature to review. */
@@ -46,13 +46,70 @@ export function RecallSparkline({ item, now, retention, width = 160, height = 32
 	);
 }
 
+function ageDays(nowMs: number, iso: string): string {
+	const days = Math.max(0, (nowMs - Date.parse(iso)) / DAY_MS);
+	if (days < 1) return "today";
+	return `${Math.round(days)}d`;
+}
+
+function GapRowsTable({ rows, now, testId }: { rows: readonly MemoryViewGap[]; now: number; testId: string }) {
+	return (
+		<table className="mt-4 w-full text-sm" data-testid={testId}>
+			<thead>
+				<tr className="border-b text-left text-xs uppercase tracking-wider text-muted-foreground">
+					<th className="py-2 pr-3 font-normal">Kind</th>
+					<th className="py-2 pr-3 font-normal">Concept</th>
+					<th className="py-2 pr-3 font-normal">Scope</th>
+					<th className="py-2 pr-3 font-normal">Source</th>
+					<th className="py-2 pr-3 font-normal">Flags</th>
+					<th className="py-2 pr-3 font-normal">Age</th>
+					<th className="py-2 pr-3 font-normal">Blocks</th>
+					<th className="py-2 font-normal"><span className="sr-only">Actions</span></th>
+				</tr>
+			</thead>
+			<tbody>
+				{rows.map((gap) => (
+					<tr key={gap.gapId} className="border-b border-border/50 align-top" data-testid="gap-row">
+						<td className="py-2 pr-3 text-xs">
+							<span className="rounded-sm bg-accent px-1.5 py-0.5 font-mono text-[11px]">{gap.kind}</span>
+							{gap.status === "planned" && <div className="mt-0.5 text-[10px] text-muted-foreground">planned</div>}
+						</td>
+						<td className="py-2 pr-3">
+							{gap.conceptId ? (
+								<>
+									<div>{gap.conceptTitle ?? gap.conceptId}</div>
+									<div className="font-mono text-[10px] text-muted-foreground/70">{gap.conceptId}{gap.dimension ? ` · ${gap.dimension}` : ""}</div>
+								</>
+							) : (
+								<span className="text-xs text-muted-foreground">—</span>
+							)}
+						</td>
+						<td className="py-2 pr-3">
+							<div>{gap.scope}</div>
+							{gap.quote && <div className="mt-0.5 text-xs italic text-muted-foreground">“{gap.quote}”</div>}
+							{gap.reason && <div className="mt-0.5 text-xs text-muted-foreground">{gap.reason}</div>}
+						</td>
+						<td className="py-2 pr-3 text-xs">{gap.source}</td>
+						<td className="py-2 pr-3 font-mono text-xs tabular-nums">×{gap.flagCount}</td>
+						<td className="py-2 pr-3 font-mono text-xs tabular-nums">{ageDays(now, gap.openedAt)}</td>
+						<td className="py-2 pr-3 font-mono text-[11px] text-muted-foreground">{gap.blocks.length ? gap.blocks.join(", ") : "—"}</td>
+						<td className="py-2"><GapRowActions gap={gap} /></td>
+					</tr>
+				))}
+			</tbody>
+		</table>
+	);
+}
+
 /** `action` is the header slot (the page passes the Start review button). */
-export function MemoryTable({ view, filter, action }: { view: MemoryView; filter: "due" | "all"; action?: ReactNode }) {
+export function MemoryTable({ view, filter, action }: { view: MemoryView; filter: "due" | "all" | "gaps"; action?: ReactNode }) {
 	const shown = filter === "due" ? view.items.filter((item) => item.due) : view.items;
 	const due = view.items.filter((item) => item.due).length;
 	const stale = view.items.filter((item) => item.stale).length;
 	const unverified = view.items.filter((item) => !item.retired && item.status === "unverified").length;
 	const toConsolidate = view.items.filter((item) => item.due && item.stage !== "mature").length;
+	const openGapList = view.gaps?.open ?? [];
+	const declinedGapList = view.gaps?.declined ?? [];
 	const others = view.items.filter((item) => !item.retired).map((item) => ({ id: item.id, title: item.title }));
 	return (
 		<div className="mx-auto w-full max-w-5xl px-6 py-8" data-testid="memory-view">
@@ -61,18 +118,34 @@ export function MemoryTable({ view, filter, action }: { view: MemoryView; filter
 				{action}
 			</div>
 			<p className="mt-1 text-sm text-muted-foreground">
-				{view.items.length} concepts · {due} due ({toConsolidate} to consolidate, {due - toConsolidate} to review) · {stale} stale (solid when taught, now below {Math.round(view.retention * 100)}%) · {unverified} unverified
+				{view.items.length} concepts · {due} due ({toConsolidate} to consolidate, {due - toConsolidate} to review) · {openGapList.length} teach next · {stale} stale (solid when taught, now below {Math.round(view.retention * 100)}%) · {unverified} unverified
 			</p>
 			<div className="mt-2"><ImplicitCreditToggle on={view.implicitCredit} /></div>
 			<div className="mt-4 flex gap-1 text-xs uppercase tracking-wider">
-				{(["due", "all"] as const).map((f) => (
-					<Link key={f} href={f === "due" ? "/memory" : "/memory?show=all"} data-testid={`memory-filter-${f}`}
+				{(["due", "all", "gaps"] as const).map((f) => (
+					<Link key={f} href={f === "due" ? "/memory" : `/memory?show=${f}`} data-testid={`memory-filter-${f}`}
 						className={cn("rounded-sm px-2 py-1", filter === f ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground")}>
-						{f === "due" ? `Due (${due})` : `All (${view.items.length})`}
+						{f === "due" ? `Due (${due})` : f === "all" ? `All (${view.items.length})` : `Teach next (${openGapList.length})`}
 					</Link>
 				))}
 			</div>
-			{shown.length === 0 ? (
+			{filter === "gaps" ? (
+				<div data-testid="teach-next-tab">
+					{openGapList.length === 0 ? (
+						<p className="mt-8 text-sm text-muted-foreground">No open gaps in the Teach-next ledger.</p>
+					) : (
+						<GapRowsTable rows={openGapList} now={view.now} testId="open-gaps-table" />
+					)}
+					{declinedGapList.length > 0 && (
+						<details className="mt-8 rounded-md border border-border/60 p-3" data-testid="declined-gaps-section">
+							<summary className="cursor-pointer text-xs uppercase tracking-wider text-muted-foreground hover:text-foreground">
+								Declined ({declinedGapList.length})
+							</summary>
+							<GapRowsTable rows={declinedGapList} now={view.now} testId="declined-gaps-table" />
+						</details>
+					)}
+				</div>
+			) : shown.length === 0 ? (
 				<p className="mt-8 text-sm text-muted-foreground">{view.items.length === 0 ? "No math-mode attempts yet." : "Nothing is due."}</p>
 			) : (
 				<table className="mt-4 w-full text-sm">

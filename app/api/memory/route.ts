@@ -8,7 +8,7 @@
  *                    { action: "merge", id, into }      (rewrites every reference; no alias)
  *                    { action: "options", implicitCredit }
  */
-import { conceptRecall, ConceptError, memoryDueSplit, mergeConcepts, saveMathOptions, setConceptRetired } from "@/src/server";
+import { conceptRecall, ConceptError, GapMutationError, memoryDueSplit, mergeConcepts, mutateGap, saveMathOptions, setConceptRetired } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +24,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-	const body = (await req.json().catch(() => null)) as { action?: unknown; id?: unknown; into?: unknown; implicitCredit?: unknown } | null;
+	const body = (await req.json().catch(() => null)) as { action?: unknown; id?: unknown; into?: unknown; implicitCredit?: unknown; reason?: unknown } | null;
 	try {
 		if (body?.action === "options") {
 			if (typeof body.implicitCredit !== "boolean") return Response.json({ error: "implicitCredit must be true or false" }, { status: 400 });
@@ -39,9 +39,14 @@ export async function POST(req: Request) {
 			if (typeof body.into !== "string" || !body.into) return Response.json({ error: "into required" }, { status: 400 });
 			return Response.json({ ok: true, ...mergeConcepts(body.id, body.into, { reason: "Memory page" }) });
 		}
+		if (body.action === "reopen_gap" || body.action === "decline_gap" || body.action === "close_gap") {
+			const op = body.action === "reopen_gap" ? "reopen" : body.action === "decline_gap" ? "decline" : "close";
+			mutateGap(body.id, op, typeof body.reason === "string" ? body.reason : undefined);
+			return Response.json({ ok: true });
+		}
 		return Response.json({ error: "unknown action" }, { status: 400 });
 	} catch (error) {
-		if (error instanceof ConceptError) return Response.json({ error: error.message }, { status: 400 });
+		if (error instanceof ConceptError || error instanceof GapMutationError) return Response.json({ error: error.message }, { status: 400 });
 		throw error;
 	}
 }

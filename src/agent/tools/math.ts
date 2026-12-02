@@ -23,8 +23,9 @@ import {
 	type Attempt, type Concept, type MathStore,
 } from "../../core/math-concepts.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
-import { asEvidence, DEFAULT_DESIRED_RETENTION, storeSnapshot, type MemoryItemSnapshot } from "../../core/memory/items.ts";
+import { DEFAULT_DESIRED_RETENTION, evidenceOf, storeSnapshot, type MemoryItemSnapshot } from "../../core/memory/items.ts";
 import { ratingFor } from "../../core/memory/review.ts";
+import { foldGaps, gapsCoveredByTeach, gapSummary, newGapEventId, openGapsFor } from "../../core/math-gaps.ts";
 import type { FsrsWeightsStore } from "../../core/memory/fsrs.ts";
 import { invalidInputResult } from "../tool-execute.ts";
 import { minutesIntoSitting } from "../../core/session-clock.ts";
@@ -62,6 +63,7 @@ const updateConceptInput = Type.Object({
 		K: Type.Optional(Type.String()), U: Type.Optional(Type.String()), S: Type.Optional(Type.String()), P: Type.Optional(Type.String()),
 	}, { additionalProperties: false, description: "Per dimension, what a question on it must make the learner produce." })),
 	confusableWith: Type.Optional(Type.Array(Type.String(), { description: "Concept ids the learner easily mixes up with this one. Consolidation studies them together." })),
+	beyondTaught: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Parts of the statement that the record does not show as taught (R1). Eligible for discovery questions; pass an empty array to clear." })),
 });
 
 const CONCEAL_PROBLEM = "Math mode keeps the committed answer hidden so the attempt can continue: set conceal to true.";
@@ -108,15 +110,18 @@ export function searchEvidenceTool(ctx: MathToolContext & { mathStore: MathStore
 			if (hits === null) return invalidInputResult(SEARCH_EVIDENCE_TOOL, ["query holds no searchable word (use words of two or more letters)."]);
 			const snapshot = new Map(storeSnapshot(ctx.mathStore, Date.now(), ctx.weightsStore?.read()).map((item) => [item.id, item]));
 			const attempts = ctx.mathStore.attempts();
+			const foldedGaps = foldGaps(ctx.mathStore.gaps());
 			const titles = new Map(ctx.chatStore.listChats().map((chat) => [chat.id, chat.title]));
 			const results = hits.map((concept) => {
 				const item = snapshot.get(concept.id);
 				const notes = attempts.filter((a) => a.conceptId === concept.id && !a.implicit).slice(-2).reverse().map((a) => ({ at: a.at, dimension: a.dimension, outcome: a.outcome, note: a.note, session: titles.get(a.chatId) ?? a.chatId }));
+				const conceptGaps = openGapsFor(foldedGaps, concept.id).map(gapSummary);
 				return {
 					...conceptBrief(concept),
 					...(concept.status === "retired" ? { retired: true } : {}),
 					mastery: item?.mastery ?? "none",
 					credited: item?.credited ?? [],
+					...(conceptGaps.length ? { openGaps: conceptGaps } : {}),
 					lastNotes: notes,
 					memory: !item ? { untested: true } : !item.state ? { unverified: true } : { recall: Math.round(item.retrievability * 100) / 100, dueAt: item.dueAt, stale: item.stale, stage: item.stage },
 				};
@@ -150,7 +155,7 @@ export function mathTeacherTools(ctx: MathToolContext) {
 		const messages = (record?.messages ?? []) as LhMessage[];
 		// The sitting's evidence: the global log's rows for this chat, else (no store) the transcript.
 		const stored = ctx.mathStore
-			? ctx.mathStore.attempts().filter((a) => a.chatId === ctx.chatId && !a.implicit).map(asEvidence)
+			? evidenceOf(ctx.mathStore.attempts().filter((a) => a.chatId === ctx.chatId))
 			: evidenceFromMessages(messages);
 		const known = new Set(stored.map((entry) => entry.id));
 		return { tree: record?.tree, settings: record?.settings, messages, evidence: [...stored, ...thisRun.filter((entry) => !known.has(entry.id))] };
@@ -222,6 +227,7 @@ export function mathTeacherTools(ctx: MathToolContext) {
 			}
 			const habits = habitsOf([...(Array.isArray(entry.habits) ? entry.habits : []), ...(entry.confusedWith ? ["confused_with"] : [])]);
 			const saved: MathEvidence = { id: toolCallId, nodeId: entry.nodeId, dimension: entry.dimension, outcome: entry.outcome, hints: entry.hints, note: entry.note, ...(habits ? { habits } : {}) };
+			const markedTaught: Array<{ gapId: string; scope: string }> = [];
 			if (ctx.mathStore) {
 				const t = Date.now();
 				const asked = entry.probeAnswer !== undefined
@@ -249,6 +255,21 @@ export function mathTeacherTools(ctx: MathToolContext) {
 				try {
 					ctx.mathStore.appendAttempt(attempt);
 					if (entry.confusedWith) ctx.mathStore.saveGraph(linkConfusable(ctx.mathStore.graph(), entry.nodeId, entry.confusedWith));
+					// R6: credited teach evidence (not probe/consolidation) marks matching open gaps as `taught`.
+					if (attempt.source === "teach" && (entry.outcome === "correct" || entry.outcome === "correct_slow") && entry.hints <= 1) {
+						const covered = gapsCoveredByTeach(foldGaps(ctx.mathStore.gaps()), entry.nodeId, entry.dimension);
+						for (const g of covered) {
+							ctx.mathStore.appendGap({
+								id: newGapEventId(t),
+								op: "taught",
+								gapId: g.gapId,
+								at: attempt.at,
+								chatId: ctx.chatId,
+								attemptId: attempt.id,
+							});
+							markedTaught.push({ gapId: g.gapId, scope: g.scope });
+						}
+					}
 				}
 				catch (error) { return invalidInputResult(RECORD_EVIDENCE_TOOL, [`The evidence could not be saved (${(error as Error).message}). Try again.`]); }
 			}
@@ -262,6 +283,7 @@ export function mathTeacherTools(ctx: MathToolContext) {
 				nodeStatus: nodeStatus(entry.nodeId, all),
 				recentCredited: `${pitch.credited}/${pitch.graded}`,
 				...(Object.keys(habitCounts).length > 0 ? { sessionHabits: habitCounts } : {}),
+				...(markedTaught.length > 0 ? { markedTaught } : {}),
 				instruction: pitch.stepDown
 					? "Recent success is below the target band. Do not raise difficulty: step down to the weakest prerequisite with a smaller written problem."
 					: "Stay near 80% success: one new idea at a time.",
@@ -327,6 +349,11 @@ export function updateConceptTool(ctx: MathToolContext & { mathStore: MathStore 
 				const unknown = input.confusableWith.filter((id) => !graph.concepts[id] || id === next.id);
 				if (unknown.length) return invalidInputResult(UPDATE_CONCEPT_TOOL, [`confusableWith names no other concept: ${unknown.join(", ")}.`]);
 				next.confusableWith = [...new Set([...(existing?.confusableWith ?? []), ...input.confusableWith])];
+			}
+			if (input.beyondTaught !== undefined) {
+				const cleaned = [...new Set(input.beyondTaught.map((s) => s.trim()).filter(Boolean))];
+				if (cleaned.length) next.beyondTaught = cleaned;
+				else delete next.beyondTaught;
 			}
 			if (existing?.scopeDraft) {
 				if (!input.statement || !input.kind) return invalidInputResult(UPDATE_CONCEPT_TOOL, [`${existing.id} has a draft scope: pass both kind and statement to confirm it (they may repeat the draft when it is right).`]);

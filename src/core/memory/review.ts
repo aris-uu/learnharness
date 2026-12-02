@@ -5,21 +5,27 @@
  * every read (items.ts). Design: docs/retention-mode-plan.md §5–§6,
  * docs/consolidation-sessions-plan.md §4, docs/global-concepts-plan.md.
  */
-import type { MathDimension, MathHabit, MathOutcome } from "../math-evidence.ts";
-import { confusablesOf, dependentsOf, prerequisitesOf, type Attempt, type ConceptGraph, type ConceptKind } from "../math-concepts.ts";
+import type { MathDimension, MathHabit } from "../math-evidence.ts";
+import { confusablesOf, dependentsOf, prerequisitesOf, type Attempt, type AttemptOutcome, type ConceptGraph, type ConceptKind } from "../math-concepts.ts";
+import { fencingGapsFor, foldGaps, gapSummary, openGapsFor, openReteachGapsFor, type GapEvent, type GapSummary } from "../math-gaps.ts";
 import type { FsrsRating } from "./fsrs.ts";
 import { DEPTH_TARGET, type MemoryItemSnapshot, type MemoryStage } from "./items.ts";
 
-export const REVIEW_OUTCOMES = ["correct", "correct_slow", "partial", "incorrect"] as const satisfies readonly MathOutcome[];
+export const REVIEW_OUTCOMES = ["correct", "correct_slow", "partial", "incorrect", "untaught"] as const satisfies readonly AttemptOutcome[];
 export type ReviewOutcome = (typeof REVIEW_OUTCOMES)[number];
 
 export const RATING_LABELS: Record<FsrsRating, string> = { 1: "Again", 2: "Hard", 3: "Good", 4: "Easy" };
 
-export const REVIEW_CHECKS = ["repair", "close", "contrast"] as const;
+export const REVIEW_CHECKS = ["repair", "close", "contrast", "discovery"] as const;
 export type ReviewCheck = (typeof REVIEW_CHECKS)[number];
 
+/** Maximum discovery questions per sitting (docs/teach-ledger-plan.md §9.5). */
+export const MAX_DISCOVERY_PER_SITTING = 2;
+/** After this many flags on an open `reteach` gap, consolidation stops picking the item until it is taught (R4). */
+export const RETEACH_STOP_FLAGS = 3;
+
 export interface RatingInput {
-	outcome: ReviewOutcome;
+	outcome: Exclude<ReviewOutcome, "untaught">;
 	hints: number;
 	loadBearing?: boolean;
 	confidence?: number;
@@ -83,6 +89,12 @@ export interface ReviewCandidate {
 	firstRung: MathDimension;
 	/** Concepts the learner easily mixes up with this one. */
 	confusableWith?: string[];
+	/** Parts of the statement the record does not show as taught (eligible for discovery questions, R1). */
+	beyondTaught?: string[];
+	/** Open gaps (and fencing declined gaps) on this concept (R2). */
+	openGaps?: GapSummary[];
+	/** Dimensions fenced by an open untaught or declined gap (R2). */
+	fencedDims?: MathDimension[];
 	/** The last few attempts, newest first, so no question repeats. */
 	history: Array<{ at: string; dimension: MathDimension; outcome: string; question?: string; note: string }>;
 	habits: MathHabit[];
@@ -102,10 +114,16 @@ const STALE_RECALL = 0.7;
  * which moves the schedule, goes to the first missing depth dimension; with
  * nothing missing, the target dimension held longest ago.
  */
-export function firstRungFor(item: { kind: ConceptKind; retained: readonly MathDimension[]; depthMissing: readonly MathDimension[]; events: MemoryItemSnapshot["events"] }, stale: boolean): MathDimension {
+export function firstRungFor(
+	item: { kind: ConceptKind; retained: readonly MathDimension[]; depthMissing: readonly MathDimension[]; fencedDims?: readonly MathDimension[]; events: MemoryItemSnapshot["events"] },
+	stale: boolean,
+): MathDimension {
+	const fenced = item.fencedDims ?? [];
 	const target = DEPTH_TARGET[item.kind];
-	const base = target.includes("K") ? "K" : target[0]!;
-	if (stale || (target.includes("K") && !item.retained.includes("K"))) return base;
+	const unfenced = target.filter((d) => !fenced.includes(d));
+	const pool = unfenced.length ? unfenced : target;
+	const base = pool.includes("K") ? "K" : pool[0]!;
+	if (stale || (pool.includes("K") && !item.retained.includes("K"))) return base;
 	if (item.depthMissing.length) return item.depthMissing[0]!;
 	const isRetentionEvidence = (e: MemoryItemSnapshot["events"][number]) => e.kind === "review" || e.kind === "followup" || (e.kind === "check" && e.check === "close");
 	const lastHeld = (d: MathDimension) => Math.max(
@@ -114,7 +132,7 @@ export function firstRungFor(item: { kind: ConceptKind; retained: readonly MathD
 			.filter((e) => isRetentionEvidence(e) && e.dimension === d && (e.cappedFrom ?? e.rating) >= 3)
 			.map((e) => Date.parse(e.at)),
 	);
-	return [...target].sort((a, b) => lastHeld(a) - lastHeld(b))[0]!;
+	return [...pool].sort((a, b) => lastHeld(a) - lastHeld(b))[0]!;
 }
 /** How many harder rungs may follow a clean answer on one item in a session. */
 export const MAX_FOLLOW_UPS = 2;
@@ -132,7 +150,9 @@ export function reviewCandidates(input: {
 	nowMs: number;
 	limit?: number;
 	stages?: ReadonlySet<MemoryStage>;
+	gaps?: readonly GapEvent[];
 }): ReviewCandidate[] {
+	const foldedGaps = input.gaps?.length ? foldGaps(input.gaps) : [];
 	const due = input.snapshot.filter((item) => item.due && (!input.stages || input.stages.has(item.stage)));
 	const dueIds = new Set(due.map((item) => item.id));
 	const candidates = due.map((item) => {
@@ -142,6 +162,9 @@ export function reviewCandidates(input: {
 		const habits = [...new Set(own.flatMap((a) => a.habits ?? []))];
 		const lastReview = item.events.filter((e) => e.kind === "review").at(-1);
 		const concept = input.graph.concepts[item.id];
+		const itemGaps = foldedGaps.length
+			? [...new Map([...openGapsFor(foldedGaps, item.id), ...fencingGapsFor(foldedGaps, item.id)].map((g) => [g.gapId, gapSummary(g)])).values()]
+			: [];
 		const candidate: ReviewCandidate & { prereqOfDue: boolean; unverified: boolean } = {
 			itemId: item.id,
 			title: item.title,
@@ -157,9 +180,12 @@ export function reviewCandidates(input: {
 			credited: item.credited,
 			retained: item.retained,
 			depthMissing: item.depthMissing,
+			...(item.fencedDims?.length ? { fencedDims: item.fencedDims } : {}),
 			// Every due solid item is "stale" (recall under the target); only one that has faded far opens on K again.
 			firstRung: firstRungFor(item, item.state ? item.retrievability < STALE_RECALL : true),
 			...(confusablesOf(input.graph, item.id).length ? { confusableWith: confusablesOf(input.graph, item.id) } : {}),
+			...(concept?.beyondTaught?.length ? { beyondTaught: concept.beyondTaught } : {}),
+			...(itemGaps.length ? { openGaps: itemGaps } : {}),
 			history,
 			habits,
 			duePrereqs: prerequisitesOf(input.graph, item.id).filter((id) => dueIds.has(id)),
@@ -256,18 +282,33 @@ export function consolidationClusters(input: {
 	nowMs: number;
 	/** The attempt log, to mark contrasts on pairs confused before as required. */
 	attempts?: readonly Attempt[];
+	/** Open gap events, to defer or hold back items with `reteach` gaps (R4). */
+	gaps?: readonly GapEvent[];
 }): ConsolidationCluster[] {
+	const foldedGaps = input.gaps?.length ? foldGaps(input.gaps) : [];
+	const reteachFlagsOf = (id: string) => {
+		const reteaches = foldedGaps.length ? openReteachGapsFor(foldedGaps, id) : [];
+		return reteaches.length ? Math.max(...reteaches.map((g) => g.flagCount)) : 0;
+	};
+	// R4: stop picking an item after its 3rd reteach flag until the gap is taught (due date unchanged).
+	const eligibleCandidates = input.candidates.filter((c) => reteachFlagsOf(c.itemId) < RETEACH_STOP_FLAGS);
 	const byId = new Map(input.snapshot.map((s) => [s.id, s]));
-	const candidateIds = new Set(input.candidates.map((c) => c.itemId));
+	const candidateIds = new Set(eligibleCandidates.map((c) => c.itemId));
 	const placed = new Set<string>();
 	const clusters: ConsolidationCluster[] = [];
-	const order = [...input.candidates].sort((a, b) => b.daysOverdue - a.daysOverdue || (a.recall ?? 0) - (b.recall ?? 0));
+	// R4: place items with an open `reteach` gap AFTER non-gap items.
+	const order = [...eligibleCandidates].sort((a, b) =>
+		Number(reteachFlagsOf(a.itemId) > 0) - Number(reteachFlagsOf(b.itemId) > 0) ||
+		b.daysOverdue - a.daysOverdue ||
+		(a.recall ?? 0) - (b.recall ?? 0));
 	const recentAgain = (id: string) => byId.get(id)?.events.some((e) => e.rating === 1 && input.nowMs - Date.parse(e.at) < RECENT_AGAIN_DAYS * DAY_MS) ?? false;
 	let count = 0;
 	for (const seed of order) {
 		if (count >= input.capacity) break;
 		if (placed.has(seed.itemId)) continue;
-		const reasons: Record<string, string> = { [seed.itemId]: "most overdue" };
+		const reasons: Record<string, string> = {
+			[seed.itemId]: reteachFlagsOf(seed.itemId) > 0 ? "deferred reteach item (needs teaching)" : "most overdue",
+		};
 		const itemIds: string[] = [];
 		const warmUps: string[] = [];
 		for (const pre of prerequisitesOf(input.graph, seed.itemId)) {
@@ -283,7 +324,7 @@ export function consolidationClusters(input: {
 		const seedItem = byId.get(seed.itemId);
 		const neighbours = confusablesOf(input.graph, seed.itemId);
 		for (const id of neighbours) if (candidateIds.has(id) && !placed.has(id) && !itemIds.includes(id)) { itemIds.push(id); reasons[id] = `easily confused with ${seed.itemId}`; }
-		for (const other of input.candidates) {
+		for (const other of eligibleCandidates) {
 			const o = byId.get(other.itemId);
 			if (!o || placed.has(o.id) || itemIds.includes(o.id) || !seedItem) continue;
 			if (o.chatIds.some((c) => seedItem.chatIds.includes(c)) && recentAgain(o.id)) { itemIds.push(o.id); reasons[o.id] = `same source sitting, failed recently`; }

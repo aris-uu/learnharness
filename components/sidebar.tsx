@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { BookOpenIcon, BrainIcon, DumbbellIcon, FolderPlusIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, RepeatIcon, SearchIcon, SettingsIcon } from "lucide-react";
+import { BookOpenIcon, BrainIcon, DumbbellIcon, FolderPlusIcon, ListTodoIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, RepeatIcon, SearchIcon, SettingsIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -930,6 +930,18 @@ function SessionsSidebar() {
 						<span className="min-w-0 truncate">Review</span>
 						{memorySplit?.mature ? <span data-testid="review-due-badge" className="ml-auto rounded-sm bg-accent px-1 font-mono text-[10px] normal-case tracking-normal text-foreground">{memorySplit.mature}</span> : null}
 						<span className="sr-only">create a new review session</span>
+					</button>
+					<button
+						type="button"
+						data-testid="nav-teach-next"
+						title="Teach next: open learning gaps (untaught, reteach, prerequisites, skills)"
+						onClick={() => router.push("/memory?show=gaps")}
+						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					>
+						<ListTodoIcon className="size-3 shrink-0" />
+						<span className="min-w-0 truncate">Teach next</span>
+						{memorySplit?.teachNext ? <span data-testid="teach-next-badge" className="ml-auto rounded-sm bg-accent px-1 font-mono text-[10px] normal-case tracking-normal text-foreground">{memorySplit.teachNext}</span> : null}
+						<span className="sr-only">open the Teach next ledger</span>
 					</button>
 				</PluginSidebarActions>
 

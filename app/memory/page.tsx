@@ -11,9 +11,10 @@ export default async function MemoryPage({ searchParams }: { searchParams: Promi
 	const dueItems = view.items.filter((item) => item.due);
 	const consolidate = dueItems.filter((item) => item.stage !== "mature").length;
 	const mature = dueItems.length - consolidate;
+	const filter = show === "all" ? "all" : show === "gaps" ? "gaps" : "due";
 	return (
 		<div className="h-full overflow-y-auto">
-			<MemoryTable view={view} filter={show === "all" ? "all" : "due"} action={<StartReviewButton due={dueItems.length} consolidate={consolidate} mature={mature} />} />
+			<MemoryTable view={view} filter={filter} action={<StartReviewButton due={dueItems.length} consolidate={consolidate} mature={mature} />} />
 		</div>
 	);
 }

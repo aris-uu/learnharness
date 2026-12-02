@@ -113,6 +113,7 @@ export type * from "./plugin-ui.ts";
 export type * from "./plugin-tree.ts";
 export * from "./plugin-agents.ts";
 export * from "./math-evidence.ts";
+export * from "./math-gaps.ts";
 export * from "./memory/fsrs.ts";
 export * from "./memory/items.ts";
 export * from "./memory/review.ts";

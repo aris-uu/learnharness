@@ -14,6 +14,7 @@
  */
 import { MATH_DIMENSIONS, MATH_HABITS, type MathDimension, type MathHabit } from "./math-evidence.ts";
 import type { FsrsRating } from "./memory/fsrs.ts";
+import type { GapEvent } from "./math-gaps.ts";
 
 export const CONCEPTS_FORMAT = 1;
 
@@ -46,6 +47,8 @@ export interface Concept {
 	status: "active" | "retired";
 	/** Concept ids easily confused with this one (consolidation interference grouping). */
 	confusableWith?: string[];
+	/** Parts of the statement that the record does not show as taught (eligible for discovery questions, R1). */
+	beyondTaught?: string[];
 	/** Book courses: the concept as a book states it (bookId → item and verbatim statement). Reviews quote the rendering the learner learned from. */
 	renderings?: Record<string, { itemId: string; statement: string; label: string }>;
 }
@@ -73,9 +76,9 @@ export type AttemptSource = (typeof ATTEMPT_SOURCES)[number];
 /** attempt = a graded answer; retry/followup/check are the review ladder's log-only roles. */
 export const ATTEMPT_ROLES = ["attempt", "retry", "followup", "check"] as const;
 export type AttemptRole = (typeof ATTEMPT_ROLES)[number];
-export const ATTEMPT_OUTCOMES = ["correct", "correct_slow", "partial", "incorrect", "learner_override"] as const;
+export const ATTEMPT_OUTCOMES = ["correct", "correct_slow", "partial", "incorrect", "learner_override", "untaught"] as const;
 export type AttemptOutcome = (typeof ATTEMPT_OUTCOMES)[number];
-export const ATTEMPT_CHECKS = ["repair", "close", "contrast"] as const;
+export const ATTEMPT_CHECKS = ["repair", "close", "contrast", "discovery"] as const;
 export type AttemptCheck = (typeof ATTEMPT_CHECKS)[number];
 
 /** One line of math/attempts.jsonl. */
@@ -144,7 +147,11 @@ export interface MathStore {
 	/** Appends one attempt. Throws on failure: the log is the truth. */
 	appendAttempt(attempt: Attempt): void;
 	unverified(): UnverifiedNote[];
-	/** Rewrite every attempt / note on `from` to `into` (a concept merge). */
+	/** Every gap event, oldest first (math/gaps.jsonl). */
+	gaps(): GapEvent[];
+	/** Appends one gap event. Throws on failure: the log is the truth. */
+	appendGap(event: GapEvent): void;
+	/** Rewrite every attempt / note / gap on `from` to `into` (a concept merge). */
 	rewriteConcept(from: string, into: string): number;
 	/** Drop one chat's attempts and notes, and the concepts only it created that nothing else
 	 *  references (`stillReferenced`: concept ids other chats' plans or courses still name). */
@@ -197,6 +204,7 @@ function isConcept(value: unknown): value is Concept {
 		isStr(c.statement) && isStr(c.createdAt) && isStr(c.createdIn) && (c.status === "active" || c.status === "retired") &&
 		(c.summary === undefined || isStr(c.summary)) && (c.scopeDraft === undefined || c.scopeDraft === true) &&
 		(c.confusableWith === undefined || (Array.isArray(c.confusableWith) && c.confusableWith.every(isStr))) &&
+		(c.beyondTaught === undefined || (Array.isArray(c.beyondTaught) && c.beyondTaught.every(isStr))) &&
 		(c.checks === undefined || (c.checks !== null && typeof c.checks === "object" && !Array.isArray(c.checks) && Object.entries(c.checks as object).every(([k, v]) => inList(MATH_DIMENSIONS, k) && isStr(v)))) &&
 		(c.renderings === undefined || (c.renderings !== null && typeof c.renderings === "object" && !Array.isArray(c.renderings) && Object.values(c.renderings as object).every(isRendering)));
 }
@@ -249,6 +257,7 @@ export function conceptBrief(concept: Concept): Record<string, unknown> {
 		...(concept.checks ? { checks: concept.checks } : {}),
 		...(concept.scopeDraft ? { scopeDraft: true } : {}),
 		...(concept.confusableWith?.length ? { confusableWith: concept.confusableWith } : {}),
+		...(concept.beyondTaught?.length ? { beyondTaught: concept.beyondTaught } : {}),
 		...(concept.renderings && Object.keys(concept.renderings).length
 			? {
 				asLearnedFrom: Object.entries(concept.renderings).map(([bookId, r]) => ({ book: bookId, item: r.label, statement: r.statement })),
@@ -373,6 +382,10 @@ export function mergeInGraph(graph: ConceptGraph, from: string, into: string): C
 		}
 		if (fromConcept.renderings && Object.keys(fromConcept.renderings).length) {
 			mergedInto = { ...mergedInto, renderings: { ...fromConcept.renderings, ...(mergedInto.renderings ?? {}) } };
+		}
+		if (fromConcept.beyondTaught?.length) {
+			const mergedBeyond = [...new Set([...(mergedInto.beyondTaught ?? []), ...fromConcept.beyondTaught])];
+			mergedInto = { ...mergedInto, beyondTaught: mergedBeyond };
 		}
 		concepts[into] = mergedInto;
 	}

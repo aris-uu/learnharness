@@ -57,12 +57,12 @@ describe("Phase 1: timebox, sessionClock and close_session", () => {
 		};
 
 		// 0 evidence in math mode must refuse "met"
-		const noEv = await close({ verdicts: [{ goalId: "g1", status: "met" }], handoff: "Done." });
+		const noEv = await close({ verdicts: [{ goalId: "g1", status: "met" }], handoff: "Done with this sitting.", teachNext: [] });
 		assert.equal(noEv.error, true);
 
 		// Credited in mathStore (e.g. same-turn record_evidence or book_exercise) succeeds even with empty chat.messages
 		mathStore.appendAttempt(attempt("a", iso(T0), { chatId: "c1", outcome: "correct", hints: 0 }));
-		const ok = await close({ verdicts: [{ goalId: "g1", status: "met" }], handoff: "Done." });
+		const ok = await close({ verdicts: [{ goalId: "g1", status: "met" }], handoff: "Done with this sitting.", teachNext: [] });
 		assert.equal(ok.error, false);
 		assert.ok(typeof chat.settings.timebox.breaks[0][1] === "number", "open break closed on close_session");
 
@@ -77,7 +77,7 @@ describe("Phase 1: timebox, sessionClock and close_session", () => {
 			],
 		});
 		const revTools = timeboxTools({ chatId: "r1", chatStore: { getChat: () => revChat, saveSettings: (_id: string, s: unknown) => { revChat.settings = s; } } as never, mathStore: revStore });
-		const revRes: any = await revTools.close_session!.execute("t2", { verdicts: [], handoff: "Done." } as never);
+		const revRes: any = await revTools.close_session!.execute("t2", { verdicts: [], handoff: "Done with mature review sitting.", teachNext: [] } as never);
 		assert.equal(revRes.details?.ok, false);
 		assert.match(revRes.content[0].text, /Required contrast not asked yet/);
 	});

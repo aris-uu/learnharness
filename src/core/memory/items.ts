@@ -19,8 +19,9 @@
  *
  * Design: docs/retention-mode-plan.md §3–§5, docs/global-concepts-plan.md.
  */
-import { MATH_DIMENSIONS, nodeStatus, type MathDimension, type MathEvidence, type MathNodeStatus } from "../math-evidence.ts";
+import { MATH_DIMENSIONS, nodeStatus, type MathDimension, type MathEvidence, type MathNodeStatus, type MathOutcome } from "../math-evidence.ts";
 import { type Attempt, type Concept, type ConceptGraph, type ConceptKind, type MathStore, type UnverifiedNote } from "../math-concepts.ts";
+import { fencedDimensionsFor, foldGaps, type GapEvent, type GapSummary } from "../math-gaps.ts";
 import { daysTo90, dueAt, rateFsrs, retrievabilityAt, type FsrsRating, type FsrsState, type FsrsWeights, type TrainingReview } from "./fsrs.ts";
 
 /** Recall probability the schedule aims to keep each item above. Lower
@@ -49,6 +50,8 @@ export interface MemoryOptions {
 	/** Setting `implicitCredit` (default off): a clean U/S/P review of X gives due direct prerequisites a Hard. */
 	implicitCredit?: boolean;
 	retention?: number;
+	/** Open/declined gap events: an open `untaught` or `declined` gap fences its dimension out of `depthMissing` (R2). */
+	gaps?: readonly GapEvent[];
 }
 
 /** One scheduling event. seed, review and implicit move the schedule; retry, followup and check are logged only. */
@@ -138,8 +141,12 @@ export function retainedDims(events: readonly MemoryEvent[], firstAttemptMs: num
 	return MATH_DIMENSIONS.filter((d) => held.has(d));
 }
 
-/** What `kind` still needs beyond `retained`. */
-export const depthMissingFor = (kind: ConceptKind, retained: readonly MathDimension[]): MathDimension[] => DEPTH_TARGET[kind].filter((d) => !retained.includes(d));
+/** What `kind` still needs beyond `retained`, excluding any dimensions fenced by open untaught/declined gaps (R2). */
+export const depthMissingFor = (
+	kind: ConceptKind,
+	retained: readonly MathDimension[],
+	fenced: readonly MathDimension[] = [],
+): MathDimension[] => DEPTH_TARGET[kind].filter((d) => !retained.includes(d) && !fenced.includes(d));
 
 /**
  * The depth cap (A2) and the contrast cap (B2), applied after capByFollowUps:
@@ -147,7 +154,12 @@ export const depthMissingFor = (kind: ConceptKind, retained: readonly MathDimens
  * item still misses part of its depth target, or when a contrast check on it
  * failed in that sitting (a pair still being confused cannot mature).
  */
-export function capByDepth(events: readonly MemoryEvent[], kind: ConceptKind, firstAttemptMs: number): MemoryEvent[] {
+export function capByDepth(
+	events: readonly MemoryEvent[],
+	kind: ConceptKind,
+	firstAttemptMs: number,
+	fenced: readonly MathDimension[] = [],
+): MemoryEvent[] {
 	const failedContrast = new Set<string>();
 	for (const c of events) {
 		if (c.kind === "check" && c.check === "contrast" && c.chatId && c.rating <= 2) failedContrast.add(`${c.itemId}\0${c.chatId}`);
@@ -155,7 +167,7 @@ export function capByDepth(events: readonly MemoryEvent[], kind: ConceptKind, fi
 	return events.map((event) => {
 		if (event.kind !== "review" || event.rating < 3) return event;
 		const contrastFailed = !!event.chatId && failedContrast.has(`${event.itemId}\0${event.chatId}`);
-		const missing = depthMissingFor(kind, retainedDims(events, firstAttemptMs, ms(event.at), event.chatId, event.itemId));
+		const missing = depthMissingFor(kind, retainedDims(events, firstAttemptMs, ms(event.at), event.chatId, event.itemId), fenced);
 		if (!contrastFailed && missing.length === 0) return event;
 		return { ...event, rating: 2 as FsrsRating, cappedFrom: event.cappedFrom ?? event.rating, cappedBy: contrastFailed ? "contrast" : "depth", depthFrom: event.rating };
 	});
@@ -184,6 +196,8 @@ export interface MemoryItem {
 	/** Dimensions held cleanly after the encoding window (retainedDims), and what the kind's depth target still misses. */
 	retained: MathDimension[];
 	depthMissing: MathDimension[];
+	/** Dimensions fenced by an open untaught or declined gap (R2). */
+	fencedDims?: MathDimension[];
 	evidenceCount: number;
 	/** The sitting of the latest attempt, and every sitting that touched it, oldest first. */
 	chatId: string;
@@ -213,8 +227,12 @@ const credits = (e: { outcome: string; hints: number }) => (e.outcome === "corre
 /** Credit within this span of a concept's first attempt counts as encoding, not retention. */
 export const ENCODING_WINDOW_MS = 12 * 3_600_000;
 
-/** An attempt as the status rules read it (nodeStatus keys on nodeId). */
-export const asEvidence = (a: Attempt): MathEvidence => ({ id: a.id, nodeId: a.conceptId, dimension: a.dimension, outcome: a.outcome, hints: a.hints, note: a.note, ...(a.habits ? { habits: a.habits } : {}) });
+/** An attempt as the status rules read it (nodeStatus keys on nodeId). Caller must filter out `untaught` attempts (non-graded). */
+export const asEvidence = (a: Attempt): MathEvidence => ({ id: a.id, nodeId: a.conceptId, dimension: a.dimension, outcome: (a.outcome === "untaught" ? "learner_override" : a.outcome) as MathOutcome, hints: a.hints, note: a.note, ...(a.habits ? { habits: a.habits } : {}) });
+
+/** Convert attempts to evidence records, dropping implicit credit and non-graded `untaught` attempts (R3). */
+export const evidenceOf = (attempts: readonly Attempt[]): MathEvidence[] =>
+	attempts.filter((a) => !a.implicit && a.outcome !== "untaught").map(asEvidence);
 
 /**
  * The seed a concept's first teaching sitting implies (plan §4): solid with
@@ -223,13 +241,14 @@ export const asEvidence = (a: Attempt): MathEvidence => ({ id: a.id, nodeId: a.c
  * attempt); nothing graded → unverified; skipped → none.
  */
 export function seedFor(attempts: readonly Attempt[]): { status: MemoryItemStatus; rating?: FsrsRating; at?: string } | null {
-	if (attempts.length === 0) return null;
-	const graded = attempts.filter((e) => e.outcome !== "learner_override");
+	const nonUntaught = attempts.filter((e) => e.outcome !== "untaught");
+	if (nonUntaught.length === 0) return null;
+	const graded = nonUntaught.filter((e) => e.outcome !== "learner_override");
 	if (graded.length === 0) return { status: "unverified" };
-	const status = nodeStatus(attempts[0]!.conceptId, attempts.map(asEvidence));
+	const status = nodeStatus(nonUntaught[0]!.conceptId, nonUntaught.map(asEvidence));
 	if (status === "skipped" || status === "none") return null;
 	if (status === "in_progress") return { status: "scheduled", rating: 1, at: graded.at(-1)!.at };
-	const credited = attempts.filter(credits);
+	const credited = nonUntaught.filter(credits);
 	const clean = (dims: readonly MathDimension[]) => credited.some((e) => dims.includes(e.dimension) && e.outcome === "correct" && e.hints === 0);
 	// ENCODING IS NOT RETENTION (owner, 2026-11-18): credit earned only while
 	// the concept was being taught (within ENCODING_WINDOW_MS of the first
@@ -255,7 +274,12 @@ export function replay(events: readonly MemoryEvent[], weights?: FsrsWeights, im
 }
 
 /** A concept's own events by the schedule rule (1–2), capped by failed follow-ups, then by depth and failed contrasts (when `kind` is given). */
-export function conceptEvents(conceptId: string, attempts: readonly Attempt[], kind?: ConceptKind): { events: MemoryEvent[]; seed: ReturnType<typeof seedFor>; unverified: boolean } {
+export function conceptEvents(
+	conceptId: string,
+	attempts: readonly Attempt[],
+	kind?: ConceptKind,
+	fenced: readonly MathDimension[] = [],
+): { events: MemoryEvent[]; seed: ReturnType<typeof seedFor>; unverified: boolean } {
 	const sorted = [...attempts].filter((a) => Number.isFinite(ms(a.at))).sort((a, b) => ms(a.at) - ms(b.at));
 	// Group consecutive runs by chatId so reopening an earlier chat after a later sitting
 	// becomes its own chronological sitting instead of rewriting the original seed timestamp.
@@ -270,8 +294,9 @@ export function conceptEvents(conceptId: string, attempts: readonly Attempt[], k
 	let firstSeed: ReturnType<typeof seedFor> = null;
 	let unverified = false;
 	for (const { chatId, items: here } of runs) {
-		const graded = here.filter((a) => a.role === "attempt" && a.outcome !== "learner_override" && a.rating !== undefined);
-		const teaching = here.filter((a) => a.source === "teach" || a.source === "probe");
+		// R3: `untaught` attempts have no FSRS rating and never move the schedule.
+		const graded = here.filter((a) => a.role === "attempt" && a.outcome !== "learner_override" && a.outcome !== "untaught" && a.rating !== undefined);
+		const teaching = here.filter((a) => (a.source === "teach" || a.source === "probe") && a.outcome !== "untaught");
 		if (!scheduled && teaching.length > 0) {
 			const seed = seedFor(teaching);
 			if (!firstSeed) firstSeed = seed;
@@ -285,13 +310,13 @@ export function conceptEvents(conceptId: string, attempts: readonly Attempt[], k
 			scheduled = true;
 		}
 		for (const a of here) {
-			if (a.role === "attempt" || a.rating === undefined) continue;
+			if (a.role === "attempt" || a.outcome === "untaught" || a.rating === undefined) continue;
 			events.push({ itemId: conceptId, at: a.at, kind: a.role, rating: a.rating, chatId, dimension: a.dimension, attemptId: a.id, ...(a.check ? { check: a.check } : {}) });
 		}
 	}
 	const capped = capByFollowUps(events.sort((a, b) => ms(a.at) - ms(b.at)));
-	const firstGraded = sorted.find((a) => a.outcome !== "learner_override") ?? sorted[0];
-	return { events: kind && firstGraded ? capByDepth(capped, kind, ms(firstGraded.at)) : capped, seed: firstSeed, unverified };
+	const firstGraded = sorted.find((a) => a.outcome !== "learner_override" && a.outcome !== "untaught") ?? sorted[0];
+	return { events: kind && firstGraded ? capByDepth(capped, kind, ms(firstGraded.at), fenced) : capped, seed: firstSeed, unverified };
 }
 
 /**
@@ -344,14 +369,18 @@ export function memoryItems(graph: ConceptGraph, attempts: readonly Attempt[], o
 		if (a.implicit) continue;
 		(byConcept.get(a.conceptId) ?? byConcept.set(a.conceptId, []).get(a.conceptId)!).push(a);
 	}
+	const foldedGaps = options.gaps?.length ? foldGaps(options.gaps) : [];
 	const eventsBy = new Map<string, MemoryEvent[]>();
 	const meta = new Map<string, ReturnType<typeof conceptEvents>>();
 	const attemptedIn = new Map<string, Set<string>>();
+	const fencedBy = new Map<string, MathDimension[]>();
 	for (const [id, list] of byConcept) {
-		const result = conceptEvents(id, list, graph.concepts[id]?.kind ?? "fact");
+		const fenced = foldedGaps.length ? fencedDimensionsFor(foldedGaps, id) : [];
+		if (fenced.length) fencedBy.set(id, fenced);
+		const result = conceptEvents(id, list, graph.concepts[id]?.kind ?? "fact", fenced);
 		meta.set(id, result);
 		eventsBy.set(id, result.events);
-		attemptedIn.set(id, new Set(list.map((a) => a.chatId)));
+		attemptedIn.set(id, new Set(list.filter((a) => a.outcome !== "untaught").map((a) => a.chatId)));
 	}
 	const implicit = options.implicitCredit ? implicitEvents(graph, eventsBy, attemptedIn, options) : new Map<string, MemoryEvent[]>();
 	const notesBy = new Map<string, UnverifiedNote[]>();
@@ -363,7 +392,7 @@ export function memoryItems(graph: ConceptGraph, attempts: readonly Attempt[], o
 		const concept: Concept | undefined = graph.concepts[id];
 		const list = (byConcept.get(id) ?? []).sort((a, b) => ms(a.at) - ms(b.at));
 		const m = meta.get(id);
-		if (list.length && !m?.events.length && !m?.unverified && m?.seed === null) continue; // skipped only
+		if (list.length && !m?.events.length && !m?.unverified && m?.seed === null) continue; // skipped or untaught only
 		const events = [...(m?.events ?? []), ...(implicit.get(id) ?? [])].sort((a, b) => ms(a.at) - ms(b.at));
 		// Track whether it was ever mature, replaying step by step.
 		let state: FsrsState | null = null;
@@ -375,9 +404,10 @@ export function memoryItems(graph: ConceptGraph, attempts: readonly Attempt[], o
 			state = rateFsrs(state, e.rating, at, options.weights);
 			if (daysTo90(state, options.weights) >= MATURE_STABILITY_DAYS) everMature = true;
 		}
-		const evidence = list.map(asEvidence);
+		const evidence = evidenceOf(list);
 		const kind = concept?.kind ?? "fact";
-		const firstGraded = list.find((a) => a.outcome !== "learner_override") ?? list[0];
+		const fenced = fencedBy.get(id) ?? [];
+		const firstGraded = list.find((a) => a.outcome !== "learner_override" && a.outcome !== "untaught") ?? list[0];
 		const retained = firstGraded ? retainedDims(m?.events ?? [], ms(firstGraded.at), Infinity, undefined, id) : [];
 		const chatIds = [...new Set([...list.map((a) => a.chatId), ...(notesBy.get(id) ?? []).map((n) => n.chatId)])];
 		items.push({
@@ -392,8 +422,9 @@ export function memoryItems(graph: ConceptGraph, attempts: readonly Attempt[], o
 			mastery: nodeStatus(id, evidence),
 			credited: MATH_DIMENSIONS.filter((d) => list.some((e) => e.dimension === d && credits(e))),
 			retained,
-			depthMissing: depthMissingFor(kind, retained),
-			evidenceCount: list.length,
+			depthMissing: depthMissingFor(kind, retained, fenced),
+			...(fenced.length ? { fencedDims: fenced } : {}),
+			evidenceCount: list.filter((a) => a.outcome !== "untaught").length,
 			chatId: list.at(-1)?.chatId ?? chatIds.at(-1) ?? concept?.createdIn ?? "",
 			chatIds,
 			...(m?.seed?.rating ? { seedRating: m.seed.rating } : {}),
@@ -432,8 +463,8 @@ export function memorySnapshot(graph: ConceptGraph, attempts: readonly Attempt[]
 		.sort((a, b) => a.retrievability - b.retrievability || a.title.localeCompare(b.title));
 }
 
-/** The options a store implies: its switches plus its unverified notes. */
-export const storeMemoryOptions = (store: MathStore, weights?: FsrsWeights) => ({ weights, implicitCredit: store.options().implicitCredit, unverified: store.unverified() });
+/** The options a store implies: its switches plus its unverified notes and gaps. */
+export const storeMemoryOptions = (store: MathStore, weights?: FsrsWeights) => ({ weights, implicitCredit: store.options().implicitCredit, unverified: store.unverified(), gaps: store.gaps() });
 /** Every item, read from a store. */
 export const storeItems = (store: MathStore, weights?: FsrsWeights) => memoryItems(store.graph(), store.attempts(), storeMemoryOptions(store, weights));
 /** The snapshot, read from a store. */
@@ -483,9 +514,19 @@ export interface MemoryViewItem extends MemoryItemSnapshot {
 	curve: Array<[number, number]>;
 }
 
+/** One gap row in the Memory page's Teach-next tab, enriched with concept title. */
+export interface MemoryViewGap extends GapSummary {
+	conceptTitle?: string;
+}
+
 export interface MemoryView {
 	now: number;
 	retention: number;
 	implicitCredit: boolean;
 	items: MemoryViewItem[];
+	/** Teach-next ledger view (open gaps in priority order + collapsed declined gaps). */
+	gaps?: {
+		open: MemoryViewGap[];
+		declined: MemoryViewGap[];
+	};
 }

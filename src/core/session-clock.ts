@@ -27,6 +27,16 @@ export interface SessionGoal {
 	status: "open" | "met" | "partial" | "unmet";
 }
 
+/** One teach-next entry recorded when closing a sitting (R5). */
+export interface ClosedTeachNextItem {
+	gapId?: string;
+	conceptId?: string;
+	scope: string;
+	kind: string;
+	action: "opened" | "flagged" | "declined" | "reopened";
+	flagCount?: number;
+}
+
 /** The sitting's state beyond its budget (ChatSettings.timebox). */
 export interface TimeboxState {
 	extendedMin?: number;
@@ -35,6 +45,8 @@ export interface TimeboxState {
 	goals?: SessionGoal[];
 	closedAt?: string;
 	handoff?: string;
+	/** Structured teach-next ledger entries touched when closing this sitting (R5). */
+	teachNext?: ClosedTeachNextItem[];
 	/** The chat this sitting continues. */
 	continuesFrom?: string;
 }
@@ -161,7 +173,7 @@ Pick about ${items} items with pick_items (not the default), so the sitting fits
 
 **Use the budget.** If the picked items are done and more than about 8 minutes are left before "converge", call pick_items again with the items already asked plus more due ones, and keep going. Ending early is for a learner who wants to stop, not for a finished list.
 
-**End every sitting with \`close_session\`**, when the items are done or the time is up, whichever comes first: write the closing summary, then call \`close_session\` with \`verdicts: []\` and a hand-off (per item: what holds, what is fragile, when it is due; anything to teach next). A closing summary in prose without the call leaves the sitting open; the learner then has no "Continue" card.${resume}`;
+**End every sitting with \`close_session\`**, when the items are done or the time is up, whichever comes first: write the closing summary (including one \`→ Teach next:\` line per gap opened or flagged), then call \`close_session\` with \`verdicts: []\`, a hand-off, and \`teachNext\` (required array, may be empty: any gaps that need a teach session next). A closing summary in prose without the call leaves the sitting open; the learner then has no "Continue" card.${resume}`;
 	}
 	return [
 		`# Time box: this session is one sitting of ${budgetMin} active minutes`,
@@ -169,7 +181,7 @@ Pick about ${items} items with pick_items (not the default), so the sitting fits
 		`- **Size the goal to the budget.** After the probe, state 1–3 goals the sitting can actually reach (about one new math-mode node per 20 minutes, after a probe of at most ~15% of the budget). The rest stays on the map for later sittings: the budget limits the goals, not the map. Do not widen the goal; insert only a missing prerequisite on the current path.`,
 		`- **phase "converge"** (≥ ${Math.round(TIMEBOX_CONVERGE_AT * 100)}% used): finish the current node; open no new node.`,
 		"- **phase \"close\"** (budget used): at the next natural boundary, never mid-answer, close the sitting: (1) one blank-page retrieval per goal, written from scratch; (2) a verdict per goal: met / partial / not met, from the evidence; (3) a short hand-off: what holds, what is fragile, what the next sitting should start with. Keep the close even when time is short; shorten teaching instead. If the learner asks to continue past the budget, allow it once (about 15 minutes) and say so.",
-		"- **Goals and close are tools.** Right after `plan_init`, call `set_goals` with the 1–3 goals and the plan nodes serving each. At the close, call `close_session` with a verdict per goal and the hand-off; it refuses \"met\" without credited evidence on that goal's nodes in this session.",
+		"- **Goals and close are tools.** Right after `plan_init`, call `set_goals` with the 1–3 goals and the plan nodes serving each. At the close, call `close_session` with a verdict per goal, the hand-off, and `teachNext` (required array, may be empty, for untaught/reteach/prereq/skill gaps to teach next); it refuses \"met\" without credited evidence on that goal's nodes in this session.",
 		"- **The sitting is only closed by `close_session`.** Call it whenever the sitting ends: the budget is used, the goals are done early, or the learner wants to stop. A goodbye or summary in prose without the call leaves the session open and the learner without a \"Continue\" card. After it succeeds, say one short line and stop; the learner continues in a new session seeded with your hand-off.",
 		"- If the last few answers show piling hints, bare \"I don't know\"s or shrinking answers, offer a short break or an early close. Never force it." +
 			(budgetMin >= 90 ? " For a budget this long, suggest a 10-minute break around minute 50 (the learner presses Break; the clock pauses)." : ""),

@@ -154,7 +154,7 @@ describe("reviewer tools", () => {
 
 	it("offers exactly the review toolset", () => {
 		const { tools } = setup(T0 + 60 * DAY);
-		assert.deepEqual(Object.keys(tools).sort(), ["ask_user_question", "due_items", "explain", "pick_items", "record_review", "search_evidence", "update_concept"]);
+		assert.deepEqual(Object.keys(tools).sort(), ["ask_user_question", "due_items", "explain", "list_gaps", "log_gap", "pick_items", "record_review", "search_evidence", "update_concept"]);
 	});
 
 	it("a plain review lists mature items only; young ones belong to consolidation", async () => {

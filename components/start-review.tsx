@@ -35,12 +35,12 @@ export function StartReviewButton({ due, consolidate, mature, className }: { due
 }
 
 /**
- * R5: the new-session screen's due line, "Review (N) · Consolidate (M)".
- * Each opens the review draft in that mode. Renders nothing when nothing is due.
+ * R5: the new-session screen's due line, "Review (N) · Consolidate (M) · Teach next (K)".
+ * Each opens its mode or the Teach-next tab. Renders nothing when all counts are 0.
  */
 export function DueEntry({ className }: { className?: string }) {
 	const { split } = useMemoryDueSplit();
-	if (!split || split.mature + split.learning === 0) return null;
+	if (!split || split.mature + split.learning + split.teachNext === 0) return null;
 	const link = "underline-offset-2 hover:text-foreground hover:underline";
 	return (
 		<p data-testid="due-entry" className={cn("pointer-events-auto text-center text-xs text-muted-foreground", className)}>
@@ -48,6 +48,12 @@ export function DueEntry({ className }: { className?: string }) {
 			<Link href={NEW_REVIEW_HREF} className={link} onClick={() => writeDraftConsolidate(false)} data-testid="due-entry-review">Review ({split.mature})</Link>
 			{" · "}
 			<Link href={NEW_REVIEW_HREF} className={link} onClick={() => writeDraftConsolidate(true)} data-testid="due-entry-consolidate">Consolidate ({split.learning})</Link>
+			{split.teachNext > 0 && (
+				<>
+					{" · "}
+					<Link href="/memory?show=gaps" className={link} data-testid="due-entry-teach-next">Teach next ({split.teachNext})</Link>
+				</>
+			)}
 		</p>
 	);
 }
@@ -57,16 +63,21 @@ export function useMemoryDue(): number | null {
 	return useMemoryDueSplit().due;
 }
 
-/** The due count split by stage: mature items go to review, the rest to consolidation. */
-export function useMemoryDueSplit(): { due: number | null; split: { mature: number; learning: number } | null } {
+/** The due count split by stage: mature items go to review, the rest to consolidation, plus open teach-next gaps. */
+export function useMemoryDueSplit(): { due: number | null; split: { mature: number; learning: number; teachNext: number } | null } {
 	const [due, setDue] = useState<number | null>(null);
-	const [split, setSplit] = useState<{ mature: number; learning: number } | null>(null);
+	const [split, setSplit] = useState<{ mature: number; learning: number; teachNext: number } | null>(null);
 	useEffect(() => {
 		let live = true;
 		const load = () => fetch("/api/memory")
 			.then((res) => (res.ok ? res.json() : null))
-			.then((body: { due?: unknown; mature?: unknown; learning?: unknown } | null) => {
-				if (live && typeof body?.due === "number") { setDue(body.due); if (typeof body.mature === "number" && typeof body.learning === "number") setSplit({ mature: body.mature, learning: body.learning }); }
+			.then((body: { due?: unknown; mature?: unknown; learning?: unknown; teachNext?: unknown } | null) => {
+				if (live && typeof body?.due === "number") {
+					setDue(body.due);
+					if (typeof body.mature === "number" && typeof body.learning === "number") {
+						setSplit({ mature: body.mature, learning: body.learning, teachNext: typeof body.teachNext === "number" ? body.teachNext : 0 });
+					}
+				}
 			})
 			.catch(() => {});
 		load();

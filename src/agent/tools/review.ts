@@ -9,19 +9,29 @@
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { attemptedNodes, habitsOf, MATH_DIMENSIONS, MATH_HABITS, type MathDimension } from "../../core/math-evidence.ts";
-import { conceptBrief, confusablesOf, linkConfusable, type Attempt, type MathStore } from "../../core/math-concepts.ts";
+import { conceptBrief, confusablesOf, linkConfusable, textSimilarity, type Attempt, type MathStore } from "../../core/math-concepts.ts";
+import {
+	fencingGapsFor,
+	foldGaps,
+	gapsReadyToClose,
+	gapSummary,
+	newGapEventId,
+	openGapsFor,
+	openReteachGapsFor,
+} from "../../core/math-gaps.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
 import { createTree } from "../../core/plan-tree.ts";
 import type { PlanEdge, PlanTree } from "../../core/contracts/plan.ts";
 import { retrievabilityAt, type FsrsWeightsStore } from "../../core/memory/fsrs.ts";
 import { MATURE_STABILITY_DAYS, storeItems, storeSnapshot, trainingItems } from "../../core/memory/items.ts";
 import {
-	consolidationClusters, contrastAsked, contrastPairs, MAX_FOLLOW_UPS, owedContrasts, RATING_LABELS, ratingFor, retryQueue, RETRY_GAP, REVIEW_CHECKS, REVIEW_OUTCOMES, reviewCandidates, stagesFor,
+	consolidationClusters, contrastAsked, contrastPairs, MAX_DISCOVERY_PER_SITTING, MAX_FOLLOW_UPS, owedContrasts, RATING_LABELS, ratingFor, RETEACH_STOP_FLAGS, retryQueue, RETRY_GAP, REVIEW_CHECKS, REVIEW_OUTCOMES, reviewCandidates, stagesFor,
 } from "../../core/memory/review.ts";
 import { invalidInputResult } from "../tool-execute.ts";
 import { minutesIntoSitting, consolidationItemCount } from "../../core/session-clock.ts";
 import type { PlanToolContext } from "./plan.ts";
 import type { CourseStore } from "../../core/course.ts";
+import { recordGapEntry } from "./gaps.ts";
 
 export const DUE_ITEMS_TOOL = "due_items";
 export const PICK_ITEMS_TOOL = "pick_items";
@@ -68,10 +78,12 @@ const recordReviewInput = Type.Object({
 	note: Type.String({ minLength: 1, description: "One line naming what was shown or what was missing." }),
 	habits: Type.Optional(Type.Array(literals(MATH_HABITS), { description: "When the attempt fell short: which recurring habit caused it." })),
 	followUp: Type.Optional(Type.Boolean({ description: "This answers a harder rung asked after a clean answer on the same item (the easy-to-hard ladder). Logged; a failed one (Hard or Again) lowers the item's first attempt one step." })),
-	check: Type.Optional(Type.Union(REVIEW_CHECKS.map((value) => Type.Literal(value)), { description: "Log-only answers on an item that already had its first attempt here. \"repair\": the rebuild right after a repair. \"close\": the sitting's blank-page retrieval on this item." })),
-	noRetry: Type.Optional(Type.Boolean({ description: "The learner asked to skip this item: no retry." })),
+	check: Type.Optional(Type.Union(REVIEW_CHECKS.map((value) => Type.Literal(value)), { description: "Log-only answers on an item that already had its first attempt here. \"repair\": the rebuild right after a repair. \"close\": the sitting's blank-page retrieval on this item. \"contrast\": side-by-side look-alike question. \"discovery\": question past what was taught (beyondTaught); known anyway credits normally, not known opens an untaught gap with no FSRS rating, declined (noRetry: true) opens a declined gap." })),
+	noRetry: Type.Optional(Type.Boolean({ description: "The learner asked to skip this item (no retry), or declined a discovery question (opens a declined gap)." })),
 	confusedWith: Type.Optional(Type.String({ description: "The concept id the answer produced instead of this one (gave the flux formula for the divergence theorem). Links both concepts as confusable and tags the attempt confused_with. When the look-alike is not a concept yet, create it with update_concept first." })),
 	pairWith: Type.Optional(Type.String({ description: "With check: \"contrast\": the other concept of the pair, asked side by side with this one in one question. The grade is logged on both." })),
+	gapScope: Type.Optional(Type.String({ minLength: 3, description: "With outcome: \"untaught\" or check: \"discovery\" (on a miss/decline): the exact untaught or declined scope to record in the Teach-next ledger." })),
+	learnerQuote: Type.Optional(Type.String({ minLength: 1, description: "The learner's own words when reporting untaught material or declining a discovery question." })),
 });
 
 /** The concepts this sitting picked (last successful pick_items), and its warm-ups. */
@@ -93,6 +105,67 @@ export function pickedItems(messages: readonly unknown[]): { items: string[]; wa
 	return latest;
 }
 
+/**
+ * R1 grounding for draft scope confirmation: extract what the birth chat
+ * (`createdIn`) taught on `conceptId` — teacher's `record_evidence` notes and
+ * `plan_init` decisions (never the whole chat).
+ */
+export function birthChatExcerpt(
+	chatStore: ReviewToolContext["chatStore"],
+	createdIn: string,
+	conceptId: string,
+): { chatId: string; title?: string; evidenceNotes: Array<{ dimension: string; outcome: string; note: string }>; planDecisions: string[] } | null {
+	const chat = chatStore.getChat(createdIn);
+	if (!chat) return null;
+	const evidenceNotes: Array<{ dimension: string; outcome: string; note: string }> = [];
+	const planDecisions: string[] = [];
+	let prevPlanHadNode = false;
+	for (const raw of (chat.messages ?? []) as Array<{ role?: string; content?: unknown }>) {
+		if (raw.role !== "assistant" || !Array.isArray(raw.content)) continue;
+		for (const block of raw.content as Array<{ type?: string; name?: string; arguments?: Record<string, unknown> }>) {
+			if (block.type !== "toolCall" || !block.arguments) continue;
+			if (block.name === "record_evidence" && block.arguments.nodeId === conceptId) {
+				evidenceNotes.push({
+					dimension: String(block.arguments.dimension ?? ""),
+					outcome: String(block.arguments.outcome ?? ""),
+					note: String(block.arguments.note ?? "").slice(0, 240),
+				});
+			} else if (block.name === "plan_init") {
+				const mermaid = typeof block.arguments.mermaid === "string" ? block.arguments.mermaid : "";
+				const scopes = Array.isArray(block.arguments.scopes) ? (block.arguments.scopes as Array<{ id?: unknown; statement?: unknown; summary?: unknown }>) : [];
+				const scope = scopes.find((s) => s?.id === conceptId);
+				const inMermaid = new RegExp(`(^|[^a-z0-9_-])${conceptId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z0-9_-]|$)`).test(mermaid);
+				const hasNode = inMermaid || !!scope;
+				if (hasNode && !prevPlanHadNode) {
+					const desc = typeof scope?.statement === "string" ? scope.statement.slice(0, 200) : typeof scope?.summary === "string" ? scope.summary.slice(0, 200) : "added to plan";
+					planDecisions.push(`planned: ${desc}`);
+				} else if (!hasNode && prevPlanHadNode) {
+					planDecisions.push("dropped from plan in a later plan_init");
+				}
+				prevPlanHadNode = hasNode;
+			}
+		}
+	}
+	return {
+		chatId: chat.id,
+		...(chat.title ? { title: chat.title } : {}),
+		evidenceNotes: evidenceNotes.slice(-6),
+		planDecisions: planDecisions.slice(-4),
+	};
+}
+
+/** Distinct sittings (`chatId`) where `conceptId` needed a repair check or failed its retry (R4). */
+export function repairOrFailedRetrySittings(attempts: readonly Attempt[], conceptId: string): Set<string> {
+	const sittings = new Set<string>();
+	for (const a of attempts) {
+		if (a.conceptId !== conceptId || a.implicit) continue;
+		if ((a.role === "check" && a.check === "repair") || (a.role === "retry" && a.rating === 1)) {
+			sittings.add(a.chatId);
+		}
+	}
+	return sittings;
+}
+
 export function reviewTools(ctx: ReviewToolContext) {
 	const now = ctx.now ?? Date.now;
 	let thisRunPicks: { items: string[]; warmUps: string[]; contrastPartners: string[] } | null = null;
@@ -105,13 +178,15 @@ export function reviewTools(ctx: ReviewToolContext) {
 		const t = now();
 		const names = titles();
 		const snapshot = snapshotAt(t);
+		const gapEvents = ctx.mathStore.gaps();
 		const candidates = reviewCandidates({
 			snapshot, attempts: ctx.mathStore.attempts(), graph: ctx.mathStore.graph(), nowMs: t, limit,
 			// Review is for mature concepts; a consolidation sitting takes learning and relearning ones.
 			stages: stagesFor(consolidating()),
 			sessionTitle: (chatId) => names.get(chatId) ?? chatId,
+			gaps: gapEvents,
 		});
-		return { candidates, snapshot, t };
+		return { candidates, snapshot, t, gapEvents };
 	};
 
 	const dueItems: AgentTool<typeof dueItemsInput> = {
@@ -130,13 +205,20 @@ export function reviewTools(ctx: ReviewToolContext) {
 				return ok({ count: candidates.length, sessionSize: REVIEW_SESSION_ITEMS, candidates });
 			}
 			// Cluster over ALL due items so due look-alikes ranked past `limit` are never misclassified as "not due".
-			const { candidates: allDue, snapshot, t } = candidatesNow(Number.MAX_SAFE_INTEGER);
+			const { candidates: allDue, snapshot, t, gapEvents } = candidatesNow(Number.MAX_SAFE_INTEGER);
 			const candidates = allDue.slice(0, input.limit ?? 15);
 			const settings = record()?.settings;
 			const budget = settings?.timeboxMin ? settings.timeboxMin + (settings.timebox?.extendedMin ?? 0) : undefined;
 			const capacity = budget ? consolidationItemCount(budget) : 4;
-			const clusters = consolidationClusters({ candidates: allDue, snapshot, graph: ctx.mathStore.graph(), capacity, nowMs: t, attempts: ctx.mathStore.attempts() });
-			return ok({ count: candidates.length, sessionSize: capacity, clusters, candidates });
+			const clusters = consolidationClusters({ candidates: allDue, snapshot, graph: ctx.mathStore.graph(), capacity, nowMs: t, attempts: ctx.mathStore.attempts(), gaps: gapEvents });
+			const folded = foldGaps(gapEvents);
+			const heldForReteach = allDue
+				.map((c) => {
+					const top = openReteachGapsFor(folded, c.itemId)[0];
+					return top && top.flagCount >= RETEACH_STOP_FLAGS ? { itemId: c.itemId, gapId: top.gapId, scope: top.scope, flagCount: top.flagCount } : null;
+				})
+				.filter((x): x is NonNullable<typeof x> => x !== null);
+			return ok({ count: candidates.length, sessionSize: capacity, clusters, ...(heldForReteach.length ? { heldForReteach } : {}), candidates });
 		},
 	};
 
@@ -181,11 +263,32 @@ export function reviewTools(ctx: ReviewToolContext) {
 			ctx.chatStore.saveTree(ctx.chatId, tree);
 			thisRunPicks = { items: ids, warmUps, contrastPartners: partners };
 			const drafts = all.filter((id) => graph.concepts[id]?.scopeDraft);
-			const pairs = contrastPairs(graph, ctx.mathStore.attempts(), ids, partners);
+			const allAttempts = ctx.mathStore.attempts();
+			const foldedGaps = foldGaps(ctx.mathStore.gaps());
+			const confirmScopes = drafts.map((id) => {
+				const concept = graph.concepts[id]!;
+				const attemptNotes = allAttempts
+					.filter((a) => a.conceptId === id && !a.implicit)
+					.slice(-5)
+					.map((a) => ({ at: a.at, source: a.source, dimension: a.dimension, outcome: a.outcome, note: a.note }));
+				const conceptGaps = [...new Map([...openGapsFor(foldedGaps, id), ...fencingGapsFor(foldedGaps, id)].map((g) => [g.gapId, gapSummary(g)])).values()];
+				const birthChat = birthChatExcerpt(ctx.chatStore, concept.createdIn, id);
+				return {
+					conceptId: id,
+					draft: conceptBrief(concept),
+					attemptNotes,
+					...(conceptGaps.length ? { openGaps: conceptGaps } : {}),
+					...(birthChat ? { birthChat } : {}),
+				};
+			});
+			const pairs = contrastPairs(graph, allAttempts, ids, partners);
 			return ok({
 				ok: true,
 				items: all.map((id) => ({ nodeId: id, ...(graph.concepts[id] ? conceptBrief(graph.concepts[id]!) : { title: byId.get(id)!.title }), ...(warmUps.includes(id) ? { warmUp: true } : {}) })),
-				...(drafts.length ? { confirmScopes: `Draft scopes on ${drafts.join(", ")}: confirm or sharpen each with update_concept before its first question.` } : {}),
+				...(confirmScopes.length ? {
+					confirmScopes,
+					confirmScopesNote: `Draft scopes on ${drafts.join(", ")}: confirm or sharpen each with update_concept before its first question. Ground the statement in the record above; list any untaught textbook parts in beyondTaught (eligible for discovery questions, R1).`,
+				} : {}),
 				...(partners.length ? { contrastPartners: partners } : {}),
 				...(pairs.length ? { contrasts: pairs, contrastRule: "After both items of a pair have their first attempt (a partner needs none), ask ONE contrast question on the pair: which is which, what each computes or says, and one case where they differ. Grade it with record_review on one of them, check: \"contrast\", pairWith: the other. Required pairs must be asked before the close." } : {}),
 			});
@@ -254,9 +357,15 @@ export function reviewTools(ctx: ReviewToolContext) {
 								: undefined;
 				if (problem) return invalidInputResult(RECORD_REVIEW_TOOL, [`contrast on ${input.nodeId}: ${problem}.`]);
 			}
-			// A5: a deep question needs a target. Repairs and contrasts are exempt (they aim at a slip or a pair, not the item's scope).
+			if (input.check === "discovery" && !warmUp) {
+				const discoveryCount = sitting.filter((a) => a.role === "check" && a.check === "discovery").length;
+				if (discoveryCount >= MAX_DISCOVERY_PER_SITTING) {
+					return invalidInputResult(RECORD_REVIEW_TOOL, [`At most ${MAX_DISCOVERY_PER_SITTING} discovery questions per sitting (keep time for first attempts).`]);
+				}
+			}
+			// A5: a deep question needs a target. Repairs, contrasts, discoveries and untaught findings are exempt.
 			const deep = input.dimension === "U" || input.dimension === "P";
-			if (deep && !warmUp && input.check !== "repair" && input.check !== "contrast" && !graph.concepts[itemId]?.checks?.[input.dimension as MathDimension]) {
+			if (deep && !warmUp && input.check !== "repair" && input.check !== "contrast" && input.check !== "discovery" && input.outcome !== "untaught" && !graph.concepts[itemId]?.checks?.[input.dimension as MathDimension]) {
 				return invalidInputResult(RECORD_REVIEW_TOOL, [
 					`${itemId} has no checks.${input.dimension}. Set it with update_concept: one line naming what a ${input.dimension} answer must contain (${input.dimension === "P" ? "the step that carries the proof" : "the hypothesis that matters and the counterexample when it is dropped"}). Then call record_review again with the same grade.`,
 				]);
@@ -265,19 +374,30 @@ export function reviewTools(ctx: ReviewToolContext) {
 			const before = storeSnapshot(ctx.mathStore, t, weights).find((item) => item.id === itemId);
 			const followUp = input.followUp === true || warmUp;
 			const check = warmUp ? undefined : input.check;
-			const retry = !followUp && !check && onItem.some((a) => a.role === "attempt");
+			const retry = !followUp && !check && onItem.some((a) => a.role === "attempt" && a.outcome !== "untaught");
 			// NOTHING TO INTERLEAVE (owner, 2026-11-19): an Again on the last first attempt with no other retry owed skips the retry.
 			const queueBefore = retryQueue(sitting, picked.items);
 			const lastFirst = !followUp && !check && !retry && queueBefore.remaining.length === 1 && queueBefore.remaining[0] === itemId;
 			const nothingToInterleave = lastFirst && queueBefore.waiting.length === 0 && queueBefore.ready.length === 0;
-			const rating = ratingFor(input);
+
+			// R1 & R3: discovery miss/decline and `outcome: "untaught"` carry NO FSRS rating.
+			const isDiscovery = check === "discovery";
+			const discoveryKnown = isDiscovery && !input.noRetry && (input.outcome === "correct" || input.outcome === "correct_slow") && input.hints <= 1;
+			const discoveryDeclined = isDiscovery && input.noRetry === true;
+			const discoveryUnknown = isDiscovery && !discoveryKnown && !discoveryDeclined;
+			const noFsrsRating = input.outcome === "untaught" || discoveryDeclined || discoveryUnknown;
+			const rating = noFsrsRating ? undefined : ratingFor({ ...input, outcome: input.outcome as Exclude<typeof input.outcome, "untaught"> });
+
 			const habits = habitsOf([...(input.habits ?? []), ...(input.confusedWith ? ["confused_with"] : [])]);
 			const attempt: Attempt = {
 				id: toolCallId, conceptId: itemId, chatId: ctx.chatId, at: new Date(t).toISOString(),
 				source: consolidating() ? "consolidate" : "review",
 				role: check ? "check" : followUp ? "followup" : retry ? "retry" : "attempt",
 				...(check ? { check } : {}),
-				dimension: input.dimension as MathDimension, outcome: input.outcome, hints: input.hints, rating,
+				dimension: input.dimension as MathDimension,
+				outcome: discoveryDeclined ? "untaught" : input.outcome,
+				hints: input.hints,
+				...(rating !== undefined ? { rating } : {}),
 				...(input.loadBearing !== undefined ? { loadBearing: input.loadBearing } : {}),
 				...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
 				...(input.elapsedSeconds !== undefined ? { elapsedSeconds: input.elapsedSeconds } : {}),
@@ -286,10 +406,14 @@ export function reviewTools(ctx: ReviewToolContext) {
 				...(habits ? { habits } : {}),
 				...(pairWith ? { pairWith } : {}),
 				...(input.confusedWith ? { confusedWith: input.confusedWith } : {}),
-				...(!check && !followUp && (input.noRetry || nothingToInterleave) && rating === 1 ? { noRetry: true } : {}),
+				...((!check && !followUp && (input.noRetry || nothingToInterleave) && rating === 1) || discoveryDeclined ? { noRetry: true } : {}),
 				minutesIn: minutesIntoSitting(messages, t, record()?.settings),
-				...(before?.state ? { predicted: Math.round(retrievabilityAt(before.state, t, weights) * 1000) / 1000 } : {}),
+				...(before?.state && !noFsrsRating ? { predicted: Math.round(retrievabilityAt(before.state, t, weights) * 1000) / 1000 } : {}),
 			};
+			let loggedGap: { action: string; gap: ReturnType<typeof gapSummary> } | undefined;
+			let clearedBeyondTaught: string[] = [];
+			let escalatedReteach: { action: string; gap: ReturnType<typeof gapSummary> } | undefined;
+			const closedGaps: Array<{ gapId: string; scope: string }> = [];
 			try {
 				ctx.mathStore.appendAttempt(attempt);
 				// The contrast grade is the pair's: log it on the partner too (never moves either schedule).
@@ -302,11 +426,78 @@ export function reviewTools(ctx: ReviewToolContext) {
 					graph = linkConfusable(graph, itemId, input.confusedWith);
 					ctx.mathStore.saveGraph(graph);
 				}
+				// R1: discovery known anyway removes matching part from concept.beyondTaught.
+				if (discoveryKnown && graph.concepts[itemId]?.beyondTaught?.length) {
+					const targetText = input.gapScope?.trim() || input.question;
+					const existingBeyond = graph.concepts[itemId]!.beyondTaught!;
+					const kept = existingBeyond.filter((part) => {
+						const normPart = part.toLowerCase();
+						const normTarget = targetText.toLowerCase();
+						const match = normPart === normTarget || normTarget.includes(normPart) || normPart.includes(normTarget) || textSimilarity(part, targetText) >= 0.35;
+						if (match) clearedBeyondTaught.push(part);
+						return !match;
+					});
+					if (clearedBeyondTaught.length) {
+						const nextConcept = { ...graph.concepts[itemId]! };
+						if (kept.length) nextConcept.beyondTaught = kept;
+						else delete nextConcept.beyondTaught;
+						graph = { ...graph, concepts: { ...graph.concepts, [itemId]: nextConcept } };
+						ctx.mathStore.saveGraph(graph);
+					}
+				}
+				// R1 & R3: open/flag untaught or declined gap automatically on discovery miss/decline or outcome: "untaught".
+				if (discoveryDeclined || discoveryUnknown || input.outcome === "untaught") {
+					const kind = discoveryDeclined ? "declined" : "untaught";
+					const res = recordGapEntry(ctx.mathStore, ctx.chatId, {
+						kind,
+						conceptId: itemId,
+						dimension: input.dimension as MathDimension,
+						scope: input.gapScope?.trim() || input.question,
+						source: input.learnerQuote || discoveryDeclined ? "learner" : "tutor",
+						quote: input.learnerQuote,
+						reason: input.note,
+					}, t);
+					loggedGap = { action: res.action, gap: gapSummary(res.gap) };
+				}
+				// R4: if an item needs a repair or fails its retry in ≥ 2 distinct sittings, open/flag a `reteach` gap.
+				const isRepairOrFailedRetry = check === "repair" || (retry && rating === 1);
+				if (isRepairOrFailedRetry) {
+					const allNow = ctx.mathStore.attempts();
+					const repairSittings = repairOrFailedRetrySittings(allNow, itemId);
+					const alreadyFlaggedHere = openReteachGapsFor(foldGaps(ctx.mathStore.gaps()), itemId)
+						.some((g) => g.events.some((e) => e.chatId === ctx.chatId && (e.op === "open" || e.op === "flag" || e.op === "reopen")));
+					if (repairSittings.size >= 2 && !alreadyFlaggedHere) {
+						const res = recordGapEntry(ctx.mathStore, ctx.chatId, {
+							kind: "reteach",
+							conceptId: itemId,
+							dimension: input.dimension as MathDimension,
+							scope: input.gapScope?.trim() || input.note,
+							source: "tutor",
+							reason: `Needed repair or failed retry in ${repairSittings.size} different sittings.`,
+						}, t);
+						escalatedReteach = { action: res.action, gap: gapSummary(res.gap) };
+					}
+				}
+				// §3 Lifecycle: clean spaced success (≥ 1 day after `taught`) closes matching `taught` gaps.
+				if (rating !== undefined && rating >= 3 && !warmUp && (!check || check === "close")) {
+					const ready = gapsReadyToClose(foldGaps(ctx.mathStore.gaps()), itemId, input.dimension as MathDimension, t);
+					for (const g of ready) {
+						ctx.mathStore.appendGap({
+							id: newGapEventId(t),
+							op: "close",
+							gapId: g.gapId,
+							at: attempt.at,
+							chatId: ctx.chatId,
+							attemptId: attempt.id,
+						});
+						closedGaps.push({ gapId: g.gapId, scope: g.scope });
+					}
+				}
 			}
 			catch (error) { return invalidInputResult(RECORD_REVIEW_TOOL, [`The grade could not be saved (${(error as Error).message}). Try again.`]); }
 			// Refit FSRS to the grown log (docs/fsrs7-plan.md): fire-and-forget, gated in core/memory/fit.ts.
-			// Retries/checks don't change training ratings; a failed follow-up does (capByFollowUps).
-			if (ctx.weightsStore && ((!check && !followUp && !retry) || (followUp && !warmUp && rating <= 2))) {
+			// Retries/checks/untaught don't change training ratings; a failed follow-up does (capByFollowUps).
+			if (ctx.weightsStore && rating !== undefined && ((!check && !followUp && !retry) || (followUp && !warmUp && rating <= 2))) {
 				void ctx.weightsStore.refit(trainingItems(storeItems(ctx.mathStore, weights)));
 			}
 			const after = storeSnapshot(ctx.mathStore, t, weights).find((item) => item.id === itemId);
@@ -315,7 +506,7 @@ export function reviewTools(ctx: ReviewToolContext) {
 			const queue = retryQueue(sittingNow, picked.items);
 			const names = (ids: readonly string[]) => ids.join(", ");
 			const closeChecked = new Set(sittingNow.filter((a) => a.role === "check" && a.check === "close").map((a) => a.conceptId));
-			const attemptedHere = [...new Set(sittingNow.filter((a) => a.role === "attempt").map((a) => a.conceptId))];
+			const attemptedHere = [...new Set(sittingNow.filter((a) => a.role === "attempt" && a.outcome !== "untaught").map((a) => a.conceptId))];
 			const closeOwed = attemptedHere.filter((id) => !closeChecked.has(id));
 			const allAttempts = ctx.mathStore.attempts();
 			const owed = owedContrasts(graph, allAttempts, ctx.chatId, picked.contrastPartners);
@@ -333,7 +524,7 @@ export function reviewTools(ctx: ReviewToolContext) {
 				: queue.remaining.length
 					? "Move to the next item."
 					: record()?.settings?.timeboxMin
-						? `All items and retries are done. ${closeStep}Then give the closing summary and call close_session with the hand-off (verdicts: []). The sitting is not closed until close_session succeeds.`
+						? `All items and retries are done. ${closeStep}Then give the closing summary and call close_session with the hand-off (verdicts: [], teachNext: [...]). The sitting is not closed until close_session succeeds.`
 						: `All items and retries are done. ${closeStep}Then close the session.`;
 			const followUpsLeft = MAX_FOLLOW_UPS - onItem.filter((a) => a.role === "followup").length - (followUp ? 1 : 0);
 			const depthMissing = after?.depthMissing ?? [];
@@ -346,18 +537,29 @@ export function reviewTools(ctx: ReviewToolContext) {
 					" One retrieval, at most five minutes. Then: " + nextStep
 				: `You may climb one rung: a harder question on this item (U or S, then a P step), graded with followUp: true; it does not move the schedule. Otherwise: ${nextStep}`;
 			const warmUpsLeft = picked.warmUps.filter((id) => id !== itemId && !sittingNow.some((a) => a.conceptId === id));
-			const checkLabel = check === "repair" ? "Repair check" : check === "contrast" ? "Contrast check" : "Close check";
-			const instruction = warmUp
-				? `Warm-up logged (a mature prerequisite: its schedule does not move). ${rating >= 3 ? "" : "It slipped: say in one line what was missing; it will come back on its own schedule. "}${warmUpsLeft.length ? `Next warm-up: ${names(warmUpsLeft.slice(0, 1))}.` : "Now the cluster's first item."}`
+			const checkLabel = check === "repair" ? "Repair check" : check === "contrast" ? "Contrast check" : check === "discovery" ? "Discovery check" : "Close check";
+			const reteachNote = escalatedReteach
+				? ` Escalated to Teach-next ledger (reteach ×${escalatedReteach.gap.flagCount}): stop grinding this item in retrieval and let a teach session rebuild it.`
+				: "";
+			const instruction = isDiscovery
+				? discoveryKnown
+					? `Discovery check held: credited normally${clearedBeyondTaught.length ? ` and removed from beyondTaught (${clearedBeyondTaught.join("; ")})` : ""}. ${nextStep}`
+					: discoveryDeclined
+						? `Discovery question declined: logged as declined in the Teach-next ledger (no FSRS rating, no penalty). ${nextStep}`
+						: `Discovery miss: logged as untaught in the Teach-next ledger (no FSRS rating, does not lower the item). ${nextStep}`
+				: input.outcome === "untaught"
+				? `Untaught material logged with no FSRS rating (not graded Again, not training data) and added to the Teach-next ledger. ${nextStep}`
+				: warmUp
+				? `Warm-up logged (a mature prerequisite: its schedule does not move). ${(rating ?? 1) >= 3 ? "" : "It slipped: say in one line what was missing; it will come back on its own schedule. "}${warmUpsLeft.length ? `Next warm-up: ${names(warmUpsLeft.slice(0, 1))}.` : "Now the cluster's first item."}`
 				: check
-				? `${checkLabel} logged (never moves the schedule, and it is not the retry). ${nextStep}`
+				? `${checkLabel} logged (never moves the schedule, and it is not the retry).${reteachNote} ${nextStep}`
 				: followUp
-				? rating >= 3
+				? (rating ?? 1) >= 3
 					? followUpsLeft > 0 ? `Follow-up held (logged, not scheduled). ${climb}` : `Follow-up held (logged, not scheduled). ${nextStep}`
 					: `The harder rung slipped. It gets no retry, and it lowers this item's first attempt one step, so the item comes back sooner: say in one line what was missing, then: ${nextStep}`
 				: retry
 				? rating === 1
-					? `The retry also failed. Stop drilling this item: offer a teach session on it in the closing summary (the learner can open one from the Memory page). ${nextStep}`
+					? `The retry also failed. Stop drilling this item: log a reteach gap if not already logged and include it in close_session's teachNext.${reteachNote} ${nextStep}`
 					: `Retry logged; it does not move the schedule. ${nextStep}`
 				: rating === 1 && attempt.noRetry && !input.noRetry
 					? `Again: give one short repair aimed at the exact gap, but no retry. Nothing is left to interleave, so a retry now would only test the repair; the item comes back in the next sitting. ${nextStep}`
@@ -367,18 +569,26 @@ export function reviewTools(ctx: ReviewToolContext) {
 					? queue.ready[0] === itemId
 						? "Again: give one short repair aimed at the exact gap. Nothing is left to interleave, so then ask the retry: a DIFFERENT question about this item."
 						: `Again: give one short repair aimed at the exact gap now, but do NOT retry yet. The retry waits until ${RETRY_GAP} other items have been asked (or until none are left), so it tests retrieval rather than the repair you just gave. Then: ${nextStep}`
-					: rating >= 3 ? `${RATING_LABELS[rating]} on this rung. ${climb}` : nextStep;
+					: (rating ?? 1) >= 3 ? `${RATING_LABELS[rating!]} on this rung. ${climb}` : nextStep;
 			// Graduation, and a lapse out of mature (consolidation plan §4, C2): can happen on a follow-up/close check lifting depthCap or a failed follow-up/contrast lowering it.
 			const matured = !!(before && after && before.stage !== "mature" && after.stage === "mature");
 			const lapsed = !!(before && after && before.stage === "mature" && after.stage === "relearning");
 			const sittingReview = after?.events.find((e) => e.kind === "review" && e.chatId === ctx.chatId);
-			const capped = !retry && !followUp && !check && sittingReview?.cappedBy && sittingReview.rating !== rating
+			const capped = rating !== undefined && !retry && !followUp && !check && sittingReview?.cappedBy && sittingReview.rating !== rating
 				? { scheduleRating: RATING_LABELS[sittingReview.rating], cappedBy: sittingReview.cappedBy }
 				: undefined;
 			return ok({
-				ok: true, rating: RATING_LABELS[rating], ...(capped ?? {}), kind: attempt.role, ...(nextDue ? { nextDue } : {}),
+				ok: true,
+				...(rating !== undefined ? { rating: RATING_LABELS[rating] } : { rating: null }),
+				...(capped ?? {}),
+				kind: attempt.role,
+				...(nextDue ? { nextDue } : {}),
 				...(after?.daysTo90 != null ? { stability: Math.round(after.daysTo90 * 10) / 10, stage: after.stage } : {}),
 				...(after ? { depthMissing: after.depthMissing } : {}),
+				...(loggedGap ? { gap: loggedGap } : {}),
+				...(clearedBeyondTaught.length ? { clearedBeyondTaught } : {}),
+				...(escalatedReteach ? { escalatedReteach } : {}),
+				...(closedGaps.length ? { closedGaps } : {}),
 				...(input.confusedWith ? { linked: `${itemId} and ${input.confusedWith} are now marked confusable: consolidation will study them together and ask a contrast question.` } : {}),
 				...(matured ? { matured: `This item is now mature (stability ≥ ${MATURE_STABILITY_DAYS} days): from here on it is reviewed, not consolidated. Say so in the closing summary.` } : {}),
 				...(lapsed ? { lapsed: "This mature item lapsed: it is now relearning, and the next consolidation sitting takes it (at the earliest tomorrow). Say so in the closing summary." } : {}),

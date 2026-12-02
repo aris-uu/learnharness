@@ -23,6 +23,7 @@ import type { JobStore } from "../core/ports.ts";
 import { jobTools, type DemoInput, type PdfInput, type ResearchInput, type VisualInput } from "./tools/jobs.ts";
 import { planTools, type PlanToolContext } from "./tools/plan.ts";
 import { mathTeacherTools, requireConcealedAnswer, searchEvidenceTool, updateConceptTool } from "./tools/math.ts";
+import { gapTools } from "./tools/gaps.ts";
 import type { MathStore } from "../core/math-concepts.ts";
 import type { FsrsWeightsStore } from "../core/memory/fsrs.ts";
 import { reviewTools, type ReviewToolContext } from "./tools/review.ts";
@@ -305,14 +306,15 @@ export function bookToolsFor(ctx: { chatId: string; chatStore: PlanToolContext["
 /** The prober places the learner: it reads the book and records the start, but grades no exercises and never sees solutions. */
 const PROBER_BOOK_TOOLS = BOOK_TOOL_NAMES.filter((name) => name !== "book_exercise" && name !== "book_solution");
 
-/** search_evidence for math mode, when the composition root wired the ledger. */
+/** search_evidence + Teach-next ledger tools (log_gap, list_gaps) for math mode, when the composition root wired the ledger. */
 function evidenceSearch(
 	ctx: { chatId: string; chatStore: PlanToolContext["chatStore"]; mathStore?: MathStore; weightsStore?: FsrsWeightsStore },
 	profile?: TeachingProfile,
 ): Record<string, AgentTool<any>> {
 	if (profile !== "math" || !ctx.mathStore) return {};
-	const tool = searchEvidenceTool({ chatId: ctx.chatId, chatStore: ctx.chatStore, mathStore: ctx.mathStore, ...(ctx.weightsStore ? { weightsStore: ctx.weightsStore } : {}) });
-	return { [tool.name]: tool };
+	const search = searchEvidenceTool({ chatId: ctx.chatId, chatStore: ctx.chatStore, mathStore: ctx.mathStore, ...(ctx.weightsStore ? { weightsStore: ctx.weightsStore } : {}) });
+	const gaps = gapTools({ chatId: ctx.chatId, chatStore: ctx.chatStore, mathStore: ctx.mathStore, ...(ctx.weightsStore ? { weightsStore: ctx.weightsStore } : {}) });
+	return { [search.name]: search, ...gaps };
 }
 
 /** The prober's tool set: probe quiz (no nodeId) + ask + the learner-fs
@@ -539,6 +541,7 @@ export function createTeacherTools(
 export function createReviewerTools(ctx: ReviewToolContext, enabled?: EnabledTools): Record<string, AgentTool<any>> {
 	const review = reviewTools(ctx);
 	const search = searchEvidenceTool({ chatId: ctx.chatId, chatStore: ctx.chatStore, mathStore: ctx.mathStore, ...(ctx.weightsStore ? { weightsStore: ctx.weightsStore } : {}) });
+	const gaps = gapTools({ chatId: ctx.chatId, chatStore: ctx.chatStore, mathStore: ctx.mathStore, ...(ctx.weightsStore ? { weightsStore: ctx.weightsStore } : {}) });
 	// Reviewers confirm a migrated concept's draft scope before its first question.
 	const scope = updateConceptTool({ chatId: ctx.chatId, chatStore: ctx.chatStore, mathStore: ctx.mathStore });
 	return healToolRecord(
@@ -550,6 +553,7 @@ export function createReviewerTools(ctx: ReviewToolContext, enabled?: EnabledToo
 				[review.pickItems.name]: review.pickItems,
 				[review.recordReview.name]: review.recordReview,
 				[search.name]: search,
+				...gaps,
 				[scope.name]: scope,
 				// A time-boxed review or consolidation sitting ends with close_session too.
 				...(ctx.chatStore.getChat(ctx.chatId)?.settings?.timeboxMin ? { close_session: timeboxTools(ctx).close_session! } : {}),

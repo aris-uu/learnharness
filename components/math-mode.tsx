@@ -304,6 +304,15 @@ export function ClosedSittingCard({ chatId, title, state, profile, review = fals
 					{goals.map((g) => <li key={g.id}>{GOAL_MARK[g.status]} {g.text}</li>)}
 				</ul>
 			)}
+			{state.teachNext && state.teachNext.length > 0 && (
+				<ul className="mt-2 space-y-1 text-xs text-muted-foreground" data-testid="closed-teach-next">
+					{state.teachNext.map((t, i) => (
+						<li key={t.gapId ?? `${t.scope}-${i}`}>
+							→ {t.action === "declined" ? "Declined" : "Teach next"}: {t.conceptId ? `${t.conceptId} — ` : ""}{t.scope} ({t.action === "opened" ? "new" : t.flagCount ? `×${t.flagCount}` : t.action})
+						</li>
+					))}
+				</ul>
+			)}
 			<button type="button" data-testid="continue-sitting" onClick={start}
 				className="mt-3 rounded-full bg-primary px-3 py-1 text-sm font-medium text-primary-foreground disabled:opacity-50">
 				Start the next sitting
@@ -321,6 +330,38 @@ export function ClosedSittingCard({ chatId, title, state, profile, review = fals
 export function stashTeachDraft(concept: { id: string; title: string }): boolean {
 	writeDraftMathMode(true);
 	return stashContinueDraft({ text: `Teach me "${concept.title}" (concept \`${concept.id}\`) again. Start the plan at this concept: reuse its id, probe what I still have, and rebuild what is missing.` });
+}
+
+/**
+ * "Teach" from a Teach-next ledger row (R6 & R7): opens a math-mode teach draft
+ * seeded with the gap's scope, concept id (if any) and learner quote.
+ * For `skill` gaps (R7), asks for a short guided-discovery problem set on the technique.
+ */
+export function stashTeachGapDraft(gap: {
+	gapId: string;
+	kind: string;
+	conceptId?: string;
+	conceptTitle?: string;
+	dimension?: string;
+	scope: string;
+	quote?: string;
+	blocks?: string[];
+}): boolean {
+	writeDraftMathMode(true);
+	const quoteLine = gap.quote ? ` My note from before: "${gap.quote}".` : "";
+	if (gap.kind === "skill") {
+		const broken = gap.blocks?.length ? ` It broke these concepts: ${gap.blocks.map((id) => `\`${id}\``).join(", ")}.` : "";
+		return stashContinueDraft({
+			text: `Teach me the skill: ${gap.scope} (gap \`${gap.gapId}\`).${broken}${quoteLine} Run a short guided-discovery problem set on this technique rather than flashcards, starting from simple cases and building up.`,
+		});
+	}
+	const conceptPart = gap.conceptId
+		? `"${gap.conceptTitle ?? gap.conceptId}" (concept \`${gap.conceptId}\`${gap.dimension ? `, dimension ${gap.dimension}` : ""})`
+		: gap.scope;
+	const reuse = gap.conceptId ? " Reuse its concept id on the map," : "";
+	return stashContinueDraft({
+		text: `Teach me ${conceptPart} — specifically: ${gap.scope} (gap \`${gap.gapId}\`, ${gap.kind}).${quoteLine}${reuse} probe what I already hold, and build this gap from scratch.`,
+	});
 }
 
 export function writeDraftConsolidate(on: boolean): void {

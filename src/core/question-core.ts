@@ -307,15 +307,18 @@ export const explainInputBase = Type.Object({
 	correctAnswer: Type.String({
 		description:
 			"REQUIRED. The full correct answer in your own words, reasoning included — COMMITTED before the learner " +
-			"ever sees the question. The commitment is immutable: when his answer returns, grade it strictly against this " +
-			"text — never revise the commitment after seeing his words, and never mark a wrong answer right to be kind. " +
-			"It is shown to him on submit; your next reply grades the nuance of what he wrote.",
+			"ever sees the question. The commitment is immutable: when their answer returns, grade it strictly against this " +
+			"text — never revise the commitment after seeing their words, and never mark a wrong answer right to be kind. " +
+			"It is shown to them on submit; your next reply grades the nuance of what they wrote.",
 	}),
 	details: Type.Optional(
 		Type.String({ description: "Optional extra context or instructions shown under the question." }),
 	),
 	conceal: Type.Optional(
 		Type.Boolean({ description: "True keeps correctAnswer hidden from the learner after submit, so the attempt can continue." }),
+	),
+	discovery: Type.Optional(
+		Type.Boolean({ description: "True when asking past what is on record as taught (a beyondTaught part): a discovery question opens an untaught/declined gap on a miss instead of grading the item down." }),
 	),
 });
 

@@ -7,7 +7,8 @@
  */
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { stashTeachDraft } from "@/components/math-mode";
+import { stashTeachDraft, stashTeachGapDraft } from "@/components/math-mode";
+import type { MemoryViewGap } from "@/src/core";
 import { cn } from "@/lib/utils";
 
 const BUTTON = "rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50";
@@ -64,6 +65,57 @@ export function ConceptActions({ id, title, retired, others }: { id: string; tit
 			) : (
 				<button type="button" className={BUTTON} onClick={() => setMerging(true)} data-testid="concept-merge">Merge into…</button>
 			)}
+			{error && <span role="alert" className="w-full text-right text-xs text-error">{error}</span>}
+		</div>
+	);
+}
+
+export function GapRowActions({ gap }: { gap: MemoryViewGap }) {
+	const router = useRouter();
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const isDeclined = gap.status === "declined";
+	const run = async (action: "reopen_gap" | "decline_gap") => {
+		setBusy(true);
+		setError(null);
+		const problem = await post({ action, id: gap.gapId });
+		setBusy(false);
+		if (problem) { setError(problem); return; }
+		router.refresh();
+	};
+	const teach = () => {
+		if (!stashTeachGapDraft({
+			gapId: gap.gapId,
+			kind: gap.kind,
+			conceptId: gap.conceptId,
+			conceptTitle: gap.conceptTitle,
+			dimension: gap.dimension,
+			scope: gap.scope,
+			quote: gap.quote,
+			blocks: gap.blocks,
+		})) {
+			setError("Could not open the draft.");
+			return;
+		}
+		router.push("/chat/new");
+	};
+	return (
+		<div className="flex flex-wrap items-center justify-end gap-1" data-testid="gap-actions">
+			{!isDeclined && (
+				<button type="button" className={BUTTON} onClick={teach} data-testid="gap-teach" title="Open a math-mode teach session seeded with this gap">
+					Teach
+				</button>
+			)}
+			<button
+				type="button"
+				className={BUTTON}
+				disabled={busy}
+				onClick={() => void run(isDeclined ? "reopen_gap" : "decline_gap")}
+				data-testid={isDeclined ? "gap-reopen" : "gap-decline"}
+				title={isDeclined ? "Move this gap back into the Teach next queue" : "Defer this gap for now (fences checks on it)"}
+			>
+				{isDeclined ? "Reopen" : "Decline"}
+			</button>
 			{error && <span role="alert" className="w-full text-right text-xs text-error">{error}</span>}
 		</div>
 	);

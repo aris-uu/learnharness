@@ -251,7 +251,7 @@ const newCourses = courses.map((course: Json): Json => {
 // ─── verify ──────────────────────────────────────────────────────────────
 const store: MathStore = {
 	options: () => ({ implicitCredit: false }), saveOptions() {}, graph: () => graph, saveGraph() {}, attempts: () => attempts,
-	appendAttempt() {}, unverified: () => unverified, rewriteConcept: () => 0, removeChat: () => 0,
+	appendAttempt() {}, unverified: () => unverified, gaps: () => [], appendGap() {}, rewriteConcept: () => 0, removeChat: () => 0,
 };
 const snapshot = memorySnapshot(graph, attempts, NOW, { unverified });
 const snapById = new Map(snapshot.map((s) => [s.id, s]));
