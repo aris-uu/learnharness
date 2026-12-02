@@ -1,5 +1,6 @@
 import {
 	clampChatLevel,
+	closeAntigravitySession,
 	effectiveSettings,
 	getChat,
 	parseSettingsBody,
@@ -46,9 +47,12 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 	const settings = clampChatLevel(parsed.settings, effectiveSettings().models.strong);
 	// The profile has its own writer below; a model pick must not clear it.
 	// Likewise the time box and the consolidation flag.
-	const { model: _model, thinkingLevel: _level, ...kept } = getChat(id)?.settings ?? {};
+	const { model: prevModel, thinkingLevel: prevLevel, ...kept } = getChat(id)?.settings ?? {};
 	const merged: ChatSettings = { ...settings, ...kept };
 	stores.chatStore.saveSettings(id, merged);
+	if (prevModel?.provider !== merged.model?.provider || prevModel?.id !== merged.model?.id || prevLevel !== merged.thinkingLevel) {
+		void closeAntigravitySession(id);
+	}
 	return Response.json({ settings: merged });
 }
 

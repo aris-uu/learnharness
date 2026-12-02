@@ -46,6 +46,11 @@ import { prepareSubmissionImages, prepareSubmissionImageChannels, prepareProblem
 import { preparePluginProblemSubmission, requirePluginProblemTarget, type ProblemTypeResolver } from "./plugin-problems.ts";
 import { providerKeyPresent } from "./keys.ts";
 import { CLAUDE_CODE_PROVIDER } from "../core/contracts/claude-code.ts";
+import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
+import { AntigravityError } from "../agent/antigravity/constants.ts";
+import { AntigravityLaunchError } from "../agent/antigravity/acp-client.ts";
+import { antigravityAllowWorkspaceTools } from "./antigravity-config.ts";
+import { closeAntigravitySession, runAntigravityTurn } from "./pi/antigravity-turn.ts";
 import {
 	extractionEnabled,
 	graphToolsEnabled,
@@ -106,7 +111,9 @@ import type {CallUsage} from "../core/contracts.ts";
 /** Fresh check only at new background-run admission; never cancel a run
  * already in progress when the opt-in is switched off. */
 function connectionBackgroundAllowed(provider: string): boolean {
-	return subscriptionBackgroundAllowed(provider) && (provider !== CLAUDE_CODE_PROVIDER || providerKeyPresent(provider));
+	return subscriptionBackgroundAllowed(provider)
+		&& (provider !== CLAUDE_CODE_PROVIDER || providerKeyPresent(provider))
+		&& (provider !== ANTIGRAVITY_PROVIDER || providerKeyPresent(provider));
 }
 
 function settlementErrorText(error: unknown): string {
@@ -384,7 +391,7 @@ export async function handleChatInput(
 		// Retry's transient SDK prefix omits ALL tail failures. Keep the saved
 		// history in the metadata-only view so omission cannot revive a report
 		// invalidated by a genuine provider failure. New live responses win.
-		const saved = conversation.provider === CLAUDE_CODE_PROVIDER ? stores.chatStore.getChat(chatId)?.messages ?? [] : [];
+		const saved = conversation.provider === CLAUDE_CODE_PROVIDER || conversation.provider === ANTIGRAVITY_PROVIDER ? stores.chatStore.getChat(chatId)?.messages ?? [] : [];
 		const savedIds = new Set(saved.map((message) => message.id));
 		const reportHistory = saved.length ? [...saved, ...live.filter((message) => !savedIds.has(message.id))] : live;
 		const window = sideContextWindow(reportHistory, conversationEngine.model, contextWindow, input.type === "retry");
@@ -878,7 +885,14 @@ export async function handleChatInput(
 		// JSONL event stream with the record's turns; no-op unless
 		// LH_PROVIDER_EVENTS=1.
 		providerEventNote(chatId, "turn", `run start (base: ${agentMessages.length} messages)`);
-		const handle = runPiTurn({
+		const runTurn = conversation.provider === ANTIGRAVITY_PROVIDER && !buildAgent
+			? (spec: Parameters<typeof runPiTurn>[0]) => runAntigravityTurn(spec, {
+				chatId,
+				allowWorkspaceTools: antigravityAllowWorkspaceTools(),
+				onUsage: collectUsage,
+			})
+			: runPiTurn;
+		const handle = runTurn({
 			agent: constructed,
 			requestCycle,
 			// The next-turn SDK hook covers internal calls. The steering poll
@@ -904,6 +918,12 @@ export async function handleChatInput(
 			onError: (error) => {
 				if (conversation.provider === "chatgpt") return chatGPTStreamError(String(error));
 				if (isSubscriptionProvider(conversation.provider)) return nativeSubscriptionError(conversation.provider, String(error));
+				if (conversation.provider === ANTIGRAVITY_PROVIDER) {
+					const msg = error instanceof Error ? error.message : String(error);
+					if (error instanceof AntigravityLaunchError || msg === AntigravityError.CliNotFound || msg === AntigravityError.NotSignedIn) {
+						return msg;
+					}
+				}
 				console.error(`[chat ${chatId}] turn error:`, error);
 				return "An error occurred.";
 			},
@@ -980,6 +1000,11 @@ export async function handleChatInput(
 				// ones stay parked for the chat's next run (the registry is the
 				// stranding safety net — the agent's undrained copy died above).
 				reconcileUserSteers(chatId, stamped);
+				// If the sitting just closed (e.g. close_session), release any warm
+				// Antigravity ACP worker immediately rather than holding RAM until idle TTL.
+				if (conversation.provider === ANTIGRAVITY_PROVIDER && stores.chatStore.getChat(chatId)?.settings?.timebox?.closedAt) {
+					void closeAntigravitySession(chatId);
+				}
 				// THE SETTLE KICK (owner round 14): the turn settled — if the
 				// projection is now over threshold, the summary starts in the
 				// background, INSIDE the learner's reading/answering pause

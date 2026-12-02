@@ -80,17 +80,19 @@ export class PluginQuestionLedger {
 		this.validatedCalls.set(context.args, { epoch, index, toolCallId: context.toolCall.id, toolName: context.toolCall.name });
 	}
 
+	observeEvent(event: AgentEvent): void {
+		if (event.type !== "message_start" && event.type !== "message_update" && event.type !== "message_end") return;
+		if (event.message.role !== "assistant") return;
+		if (event.type === "message_start") this.current = { poses: new Map() };
+		const epoch: Epoch = this.epochs.get(event.message) ?? this.current ?? { poses: new Map() };
+		this.current = epoch;
+		epoch.message = event.message;
+		this.epochs.set(event.message, epoch);
+	}
+
 	bind(agent: Agent): void {
 		ledgers.set(agent, this);
-		agent.subscribe(event => {
-			if (event.type !== "message_start" && event.type !== "message_update" && event.type !== "message_end") return;
-			if (event.message.role !== "assistant") return;
-			if (event.type === "message_start") this.current = { poses: new Map() };
-			const epoch: Epoch = this.epochs.get(event.message) ?? this.current ?? { poses: new Map() };
-			this.current = epoch;
-			epoch.message = event.message;
-			this.epochs.set(event.message, epoch);
-		});
+		agent.subscribe(event => this.observeEvent(event));
 	}
 
 	isAcknowledgment(value: unknown): boolean {

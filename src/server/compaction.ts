@@ -49,6 +49,7 @@ import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
 import type { PiEngine } from "../agent/models.ts";
 import { runSubagent } from "../agent/subagents/pi-run.ts";
+import { closeAntigravitySession } from "./pi/antigravity-turn.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
 
 /** The summarizer's system prompt — server-owned operational framing,
@@ -261,6 +262,9 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 		if (!current) throw new Error(`Chat not found: ${chatId}`);
 		const end = messages.length;
 		deps.chatStore.saveMessages(chatId, [...current.messages.slice(0, end), marker, ...current.messages.slice(end)]);
+		// Drop any warm ACP session holding the pre-compaction context so the
+		// next turn starts fresh from the compacted summary + kept tail.
+		void closeAntigravitySession(chatId);
 		// The money channel: the summary is a real model call on the
 		// session's own engine — its usage keys to the marker (provenance:
 		// the transcript shows the compaction divider at the marker).
